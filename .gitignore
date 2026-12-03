@@ -1,0 +1,66 @@
+# Dependencies
+node_modules/
+jspm_packages/
+
+# .NET / C# build outputs
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+TestResults/
+packages/
+*.nupkg
+
+# TypeScript / Frontend / Backend build outputs
+dist/
+build/
+lib/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Environment variables & secrets (NEVER commit real keys or credentials)
+.env
+.env.*
+!.env.example
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+credentials.json
+credentials.*.json
+secrets/
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Local SQLite / SQLCipher outbox & database files
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlcipher
+
+# Firebase & Emulator artifacts
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+pubsub-debug.log
+emulator-data/
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json

@@ -421,7 +421,8 @@ public sealed record EventBatchIngestRequest(
     [property: JsonPropertyName("userId")] string UserId,
     [property: JsonPropertyName("machineName")] string MachineName,
     [property: JsonPropertyName("rdpSessionId")] string RdpSessionId,
-    [property: JsonPropertyName("events")] IReadOnlyList<ActivityEvent> Events
+    [property: JsonPropertyName("events")] IReadOnlyList<ActivityEvent> Events,
+    [property: JsonPropertyName("batchId")] string? BatchId = null
 );
 
 public sealed record EventBatchIngestResponse(

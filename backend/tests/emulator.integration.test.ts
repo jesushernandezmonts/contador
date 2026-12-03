@@ -203,10 +203,16 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
     expect(storedEvents.size).toBe(2);
 
     const storedBlocks = await db.collection('dailyBlocks').get();
-    expect(storedBlocks.size).toBe(1);
-    const block = storedBlocks.docs[0].data() as DailyBlock;
-    expect(block.totalSeconds).toBe(300);
-    expect(block.sourceEventIds).toHaveLength(2);
+    expect(storedBlocks.size).toBe(2);
+    const totalDuration = storedBlocks.docs.reduce(
+      (sum, doc) => sum + (doc.data() as DailyBlock).totalSeconds,
+      0,
+    );
+    expect(totalDuration).toBe(300);
+    const nominasBlock = storedBlocks.docs
+      .map((doc) => doc.data() as DailyBlock)
+      .find((b) => b.processId === PROCESS_IDS.NOMINAS);
+    expect(nominasBlock?.totalSeconds).toBe(180);
   });
 
   it('Test 2: mergeBlocks sums exact durations and combines toolsUsed', async () => {

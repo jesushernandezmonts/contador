@@ -3,10 +3,15 @@ import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type {
   ActivityEvent,
   BlockEvidenceItem,
+  Client,
+  ClientRule,
   DailyBlock,
   EventBatchIngestRequest,
   EventBatchIngestResponse,
+  ProcessCatalogItem,
 } from '../../../contracts/time-tracker.types';
+import { ClassificationEngine } from '../../../engine/classification.engine';
+import { DEFAULT_PROCESS_CATALOG } from '../config/defaultProcessCatalog';
 import { DomainError } from '../errors/DomainError';
 
 const MAX_BATCH_EVENTS = 250;
@@ -30,18 +35,6 @@ function buildDeterministicBatchId(uid: string, payload: EventBatchIngestRequest
     .slice(0, 32);
 }
 
-function extractDateKey(capturedAtUtc: string): string {
-  const isoDate = capturedAtUtc.slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
-    return isoDate;
-  }
-  const parsed = new Date(capturedAtUtc);
-  if (Number.isNaN(parsed.getTime())) {
-    throw new DomainError('invalid-argument', `Invalid capturedAtUtc timestamp: '${capturedAtUtc}'.`);
-  }
-  return parsed.toISOString().slice(0, 10);
-}
-
 function isCountableActiveSample(event: ActivityEvent): boolean {
   return (
     event.eventType === 'activity_sample' &&
@@ -52,119 +45,118 @@ function isCountableActiveSample(event: ActivityEvent): boolean {
   );
 }
 
-function mergeEvidenceItem(
+function mergeEvidenceItems(
   existing: BlockEvidenceItem[],
-  event: ActivityEvent,
+  incoming: BlockEvidenceItem[],
 ): BlockEvidenceItem[] {
-  const processName = event.processName ?? 'unknown';
-  const index = existing.findIndex(
-    (item) =>
-      item.processName === processName &&
-      item.windowTitle === event.windowTitle &&
-      item.filePath === event.filePath &&
-      item.browserUrl === event.browserUrl,
-  );
-
-  if (index === -1) {
-    return [
-      ...existing,
-      {
-        processName,
-        windowTitle: event.windowTitle,
-        filePath: event.filePath,
-        browserUrl: event.browserUrl,
-        durationSeconds: event.durationSeconds,
-      },
-    ];
+  const merged = [...existing];
+  for (const item of incoming) {
+    const idx = merged.findIndex(
+      (prev) =>
+        prev.processName === item.processName &&
+        prev.windowTitle === item.windowTitle &&
+        prev.filePath === item.filePath &&
+        prev.browserUrl === item.browserUrl,
+    );
+    if (idx === -1) {
+      merged.push({ ...item });
+    } else {
+      merged[idx] = {
+        ...merged[idx],
+        durationSeconds: merged[idx].durationSeconds + item.durationSeconds,
+      };
+    }
   }
-
-  return existing.map((item, idx) =>
-    idx === index
-      ? { ...item, durationSeconds: item.durationSeconds + event.durationSeconds }
-      : item,
-  );
+  return merged;
 }
 
-function buildUpdatedDailyBlock(
+function mergeDailyBlock(
   existing: DailyBlock | undefined,
+  incoming: DailyBlock,
   blockId: string,
-  uid: string,
-  dateKey: string,
-  events: ActivityEvent[],
   nowIso: string,
 ): DailyBlock {
-  const base: DailyBlock = existing ?? {
-    id: blockId,
-    userId: uid,
-    dateKey,
-    clientId: null,
-    clientName: 'Sin clasificar',
-    processId: null,
-    processName: 'Sin clasificar',
-    classificationMethod: 'unclassified',
-    classificationConfidence: 0,
-    origin: 'automatic',
-    status: 'pending',
-    totalSeconds: 0,
-    automaticSeconds: 0,
-    manualAdjustmentSeconds: 0,
-    adjustmentReason: null,
-    notes: null,
-    toolsUsed: [],
-    evidenceItems: [],
-    sourceEventIds: [],
-    mergedFromBlockIds: [],
-    splitFromBlockId: null,
-    firstActivityAtUtc: events[0].capturedAtUtc,
-    lastActivityAtUtc: events[0].capturedAtUtc,
-    confirmedAtUtc: null,
-    confirmedByUserId: null,
-    updatedAtUtc: nowIso,
-  };
-
-  let addedSeconds = 0;
-  let tools = [...base.toolsUsed];
-  let evidence = [...base.evidenceItems];
-  const sourceIds = new Set(base.sourceEventIds);
-  let firstAt = base.firstActivityAtUtc;
-  let lastAt = base.lastActivityAtUtc;
-
-  for (const event of events) {
-    if (sourceIds.has(event.eventId)) {
-      continue;
-    }
-    sourceIds.add(event.eventId);
-    addedSeconds += event.durationSeconds;
-
-    if (event.processName && !tools.includes(event.processName)) {
-      tools = [...tools, event.processName];
-    }
-    evidence = mergeEvidenceItem(evidence, event);
-
-    if (event.capturedAtUtc < firstAt) {
-      firstAt = event.capturedAtUtc;
-    }
-    if (event.capturedAtUtc > lastAt) {
-      lastAt = event.capturedAtUtc;
-    }
+  if (!existing) {
+    return {
+      ...incoming,
+      id: blockId,
+      updatedAtUtc: nowIso,
+    };
   }
 
+  const existingIds = new Set(existing.sourceEventIds);
+  const hasOverlap = incoming.sourceEventIds.some((id) => existingIds.has(id));
+  const mergedSourceIds = [...new Set([...existing.sourceEventIds, ...incoming.sourceEventIds])];
+  const mergedTools = [...new Set([...existing.toolsUsed, ...incoming.toolsUsed])];
+
   return {
-    ...base,
-    automaticSeconds: base.automaticSeconds + addedSeconds,
-    totalSeconds: base.totalSeconds + addedSeconds,
-    toolsUsed: tools,
-    evidenceItems: evidence,
-    sourceEventIds: [...sourceIds],
-    firstActivityAtUtc: firstAt,
-    lastActivityAtUtc: lastAt,
+    ...existing,
+    automaticSeconds: hasOverlap
+      ? existing.automaticSeconds
+      : existing.automaticSeconds + incoming.automaticSeconds,
+    totalSeconds: hasOverlap
+      ? existing.totalSeconds
+      : existing.totalSeconds + incoming.totalSeconds,
+    toolsUsed: mergedTools,
+    evidenceItems: hasOverlap
+      ? existing.evidenceItems
+      : mergeEvidenceItems(existing.evidenceItems, incoming.evidenceItems),
+    sourceEventIds: mergedSourceIds,
+    firstActivityAtUtc:
+      incoming.firstActivityAtUtc < existing.firstActivityAtUtc
+        ? incoming.firstActivityAtUtc
+        : existing.firstActivityAtUtc,
+    lastActivityAtUtc:
+      incoming.lastActivityAtUtc > existing.lastActivityAtUtc
+        ? incoming.lastActivityAtUtc
+        : existing.lastActivityAtUtc,
     updatedAtUtc: nowIso,
+  };
+}
+
+async function loadEngineCatalogs(db: Firestore): Promise<{
+  clientRules: ClientRule[];
+  processCatalog: ProcessCatalogItem[];
+}> {
+  const [clientsSnap, processSnap] = await Promise.all([
+    db.collection('clients').get(),
+    db.collection('processCatalog').get(),
+  ]);
+
+  const clientRules: ClientRule[] = clientsSnap.docs
+    .map((doc) => {
+      const c = doc.data() as Partial<Client>;
+      return {
+        id: doc.id,
+        clientId: doc.id,
+        clientName: c.name ?? doc.id,
+        rfc: c.rfc ?? null,
+        folderPaths: Array.isArray(c.folderPaths) ? c.folderPaths : [],
+        aspelCompanyCodes: Array.isArray(c.aspelCompanyCodes) ? c.aspelCompanyCodes : [],
+        portalIdentifiers: Array.isArray(c.portalIdentifiers) ? c.portalIdentifiers : [],
+        aliases: Array.isArray(c.aliases) ? c.aliases : [],
+        learnedPatterns: [],
+        priority: 100,
+        isActive: c.isActive !== false,
+        updatedAtUtc: c.updatedAtUtc ?? new Date().toISOString(),
+      };
+    })
+    .filter((r) => r.isActive);
+
+  const firestoreProcesses = processSnap.docs
+    .map((doc) => ({ ...(doc.data() as ProcessCatalogItem), id: doc.id }))
+    .filter((p) => p.isActive !== false);
+
+  return {
+    clientRules,
+    processCatalog:
+      firestoreProcesses.length > 0 ? firestoreProcesses : DEFAULT_PROCESS_CATALOG,
   };
 }
 
 /**
  * Ingests an activity batch idempotently using `ingestBatches/{uid}_{batchId}`
- * inside a Firestore transaction and consolidates active samples into DailyBlocks.
+ * inside a Firestore transaction and classifies active samples via ClassificationEngine.
  */
 export async function ingestActivityBatch(
   db: Firestore,
@@ -196,6 +188,8 @@ export async function ingestActivityBatch(
   const batchId = buildDeterministicBatchId(authenticatedUid, payload);
   const batchRef = db.collection('ingestBatches').doc(`${authenticatedUid}_${batchId}`);
   const nowIso = new Date().toISOString();
+  const catalogs = await loadEngineCatalogs(db);
+  const engine = new ClassificationEngine(catalogs);
 
   return db.runTransaction(async (tx: Transaction) => {
     const batchSnap = await tx.get(batchRef);
@@ -242,51 +236,36 @@ export async function ingestActivityBatch(
       }
     }
 
-    const eventsByBlockId = new Map<string, { dateKey: string; events: ActivityEvent[] }>();
-    for (const event of newEvents) {
-      if (!isCountableActiveSample(event)) {
-        continue;
-      }
-      const dateKey = extractDateKey(event.capturedAtUtc);
-      const blockId = `${authenticatedUid}_${dateKey}_unclassified_unclassified`;
-      const group = eventsByBlockId.get(blockId);
-      if (group) {
-        group.events.push(event);
-      } else {
-        eventsByBlockId.set(blockId, { dateKey, events: [event] });
-      }
-    }
+    const countableEvents = newEvents.filter(isCountableActiveSample);
+    const classifiedBlocks =
+      countableEvents.length > 0 ? engine.execute(countableEvents) : [];
 
-    const blockEntries = [...eventsByBlockId.entries()];
-    const blockRefs = blockEntries.map(([blockId]) =>
+    const blockTargets = classifiedBlocks.map((block) => ({
+      blockId: `${authenticatedUid}_${block.dateKey}_${block.clientId ?? 'unclassified'}_${block.processId ?? 'unclassified'}`,
+      block,
+    }));
+
+    const blockRefs = blockTargets.map(({ blockId }) =>
       db.collection('dailyBlocks').doc(blockId),
     );
     const existingBlockSnaps = blockRefs.length > 0 ? await tx.getAll(...blockRefs) : [];
 
-    for (let i = 0; i < newEvents.length; i += 1) {
-      const event = newEvents[i];
+    for (const event of newEvents) {
       const eventRef = db.collection('activityEvents').doc(sanitizeDocKey(event.eventId));
       tx.set(eventRef, event);
     }
 
     const updatedBlockIds: string[] = [];
-    for (let i = 0; i < blockEntries.length; i += 1) {
-      const [blockId, group] = blockEntries[i];
+    for (let i = 0; i < blockTargets.length; i += 1) {
+      const { blockId, block } = blockTargets[i];
       const snap = existingBlockSnaps[i];
       const existingBlock = snap.exists ? (snap.data() as DailyBlock) : undefined;
       if (existingBlock && existingBlock.status !== 'pending') {
         continue;
       }
 
-      const updatedBlock = buildUpdatedDailyBlock(
-        existingBlock,
-        blockId,
-        authenticatedUid,
-        group.dateKey,
-        group.events,
-        nowIso,
-      );
-      tx.set(blockRefs[i], updatedBlock);
+      const merged = mergeDailyBlock(existingBlock, block, blockId, nowIso);
+      tx.set(blockRefs[i], merged);
       updatedBlockIds.push(blockId);
     }
 

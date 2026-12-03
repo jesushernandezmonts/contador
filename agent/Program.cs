@@ -1,0 +1,340 @@
+using System.Diagnostics;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Net.Http.Json;
+using Microsoft.Data.Sqlite;
+using TimeTracker.Contracts;
+
+namespace ProTime.LocalAgent;
+
+internal static class Program
+{
+    private static async Task<int> Main()
+    {
+        if (!OperatingSystem.IsWindows()) { Console.Error.WriteLine("Este agente requiere Windows."); return 2; }
+        try
+        {
+            var config = AgentConfig.Load();
+            var key = DatabaseKey.LoadOrCreate(config.DatabasePath + ".key");
+            await using var store = new OutboxStore(config.DatabasePath, key);
+            CryptographicOperations.ZeroMemory(key);
+            var uploader = new Uploader(store, config);
+            using var urlReader = new BrowserUrlReader(config.BrowserUrlReaderPath);
+            using var capture = new ActivityCapture(store, uploader, config, urlReader);
+            Console.WriteLine($"Agente iniciado para {config.UserId}; sesión {capture.SessionId}. Ctrl+C para cerrar.");
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; capture.Stop(); };
+            capture.Run();
+            await uploader.FlushAsync();
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+}
+
+internal sealed record AgentConfig(string UserId, string SyncUrl, string? FirebaseAuthToken, int IdleThresholdSeconds, int SamplingIntervalSeconds, string DatabasePath, string BrowserUrlReaderPath)
+{
+    public static AgentConfig Load()
+    {
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProTime", "Agent");
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "config.json");
+        var defaults = new AgentConfig(Environment.UserName, "http://127.0.0.1:5001/demo-pro-time/us-central1/ingestActivityEvents", null,
+            TrackerLimits.DefaultIdleThresholdSeconds, TrackerLimits.DefaultSamplingIntervalSeconds, Path.Combine(dir, "outbox.sqlite"), Path.Combine(AppContext.BaseDirectory,"UrlReader","ProTime.UrlReader.exe"));
+        if (!File.Exists(file)) File.WriteAllText(file, JsonSerializer.Serialize(defaults, AgentJsonContext.Default.AgentConfig));
+        var config = JsonSerializer.Deserialize(File.ReadAllText(file), AgentJsonContext.Default.AgentConfig) ?? defaults;
+        if (string.IsNullOrWhiteSpace(config.UserId)) throw new InvalidDataException("Config.UserId es obligatorio.");
+        if (config.IdleThresholdSeconds is < TrackerLimits.MinIdleThresholdSeconds or > TrackerLimits.MaxIdleThresholdSeconds) throw new InvalidDataException("IdleThresholdSeconds debe estar entre 180 y 600.");
+        if (config.SamplingIntervalSeconds is < 1 or > 60) throw new InvalidDataException("SamplingIntervalSeconds debe estar entre 1 y 60.");
+        if (!Uri.TryCreate(config.SyncUrl, UriKind.Absolute, out _)) throw new InvalidDataException("SyncUrl debe ser una URL absoluta.");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(config.DatabasePath))!);
+        return config;
+    }
+}
+
+internal static class DatabaseKey
+{
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("ProTime.LocalAgent.SQLite.v1");
+    public static byte[] LoadOrCreate(string path)
+    {
+        if (File.Exists(path)) return ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
+        var key = RandomNumberGenerator.GetBytes(32);
+        File.WriteAllBytes(path, ProtectedData.Protect(key, Entropy, DataProtectionScope.CurrentUser));
+        return key;
+    }
+}
+
+internal sealed class OutboxStore : IAsyncDisposable
+{
+    private readonly SqliteConnection _db;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    public OutboxStore(string path, byte[] key)
+    {
+        SQLitePCL.Batteries_V2.Init();
+        _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString());
+        _db.Open();
+        using var cmd = _db.CreateCommand();
+        cmd.CommandText = $"PRAGMA key = \"x'{Convert.ToHexString(key)}'\""; cmd.ExecuteNonQuery();
+        using (var verify = _db.CreateCommand()) { verify.CommandText = "PRAGMA cipher_version"; if (verify.ExecuteScalar() is not string version || string.IsNullOrWhiteSpace(version)) throw new InvalidOperationException("SQLiteCipher no está cargado; no se creará una cola sin cifrar."); }
+        cmd.CommandText = "PRAGMA cipher_memory_security=ON; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS outbox(event_id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_utc TEXT NOT NULL);";
+        cmd.ExecuteNonQuery();
+    }
+    public async Task EnqueueAsync(IReadOnlyCollection<ActivityEvent> events)
+    {
+        if (events.Count == 0) return;
+        await _gate.WaitAsync();
+        try
+        {
+            using var tx = _db.BeginTransaction();
+            foreach (var item in events)
+            {
+                using var cmd = _db.CreateCommand(); cmd.Transaction = tx;
+                cmd.CommandText = "INSERT OR IGNORE INTO outbox(event_id,payload,created_utc) VALUES($id,$payload,$created)";
+                cmd.Parameters.AddWithValue("$id", item.EventId); cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(item, AgentJsonContext.Default.ActivityEvent)); cmd.Parameters.AddWithValue("$created", item.CapturedAtUtc.ToString("O")); cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        finally { _gate.Release(); }
+    }
+    public async Task<IReadOnlyList<ActivityEvent>> ReadBatchAsync(int limit = 200)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            using var cmd = _db.CreateCommand(); cmd.CommandText = "SELECT payload FROM outbox ORDER BY created_utc LIMIT $limit"; cmd.Parameters.AddWithValue("$limit", limit);
+            using var reader = cmd.ExecuteReader(); var rows = new List<ActivityEvent>();
+            while (reader.Read()) { var item = JsonSerializer.Deserialize(reader.GetString(0), AgentJsonContext.Default.ActivityEvent); if (item is not null) rows.Add(item); }
+            return rows;
+        }
+        finally { _gate.Release(); }
+    }
+    public async Task DeleteAsync(IEnumerable<string> ids)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            using var tx = _db.BeginTransaction();
+            foreach (var id in ids) { using var cmd = _db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = "DELETE FROM outbox WHERE event_id=$id"; cmd.Parameters.AddWithValue("$id", id); cmd.ExecuteNonQuery(); }
+            tx.Commit();
+        }
+        finally { _gate.Release(); }
+    }
+    public async ValueTask DisposeAsync() { await _db.DisposeAsync(); _gate.Dispose(); }
+}
+
+internal sealed class Uploader(OutboxStore store, AgentConfig config)
+{
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly SemaphoreSlim _sync = new(1, 1);
+    private long _retryAfterUtcTicks;
+    private int _failures;
+    public async Task FlushAsync()
+    {
+        if (Interlocked.Read(ref _retryAfterUtcTicks) > DateTimeOffset.UtcNow.UtcDateTime.Ticks) return;
+        if (!await _sync.WaitAsync(0)) return;
+        try
+        {
+            var events = await store.ReadBatchAsync(); if (events.Count == 0) return;
+            var request = new EventBatchIngestRequest(config.UserId, Environment.MachineName, $"{Environment.MachineName}:{Process.GetCurrentProcess().SessionId}", events);
+            using var message = new HttpRequestMessage(HttpMethod.Post, config.SyncUrl) { Content = JsonContent.Create(request, AgentJsonContext.Default.EventBatchIngestRequest) };
+            if (!string.IsNullOrWhiteSpace(config.FirebaseAuthToken)) message.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", config.FirebaseAuthToken);
+            using var response = await _http.SendAsync(message);
+            if (!response.IsSuccessStatusCode) { ScheduleRetry(); Console.WriteLine($"Sync HTTP {(int)response.StatusCode}; se conserva la cola local."); return; }
+            var result = await response.Content.ReadFromJsonAsync(AgentJsonContext.Default.EventBatchIngestResponse)
+                ?? throw new JsonException("La respuesta de sincronización está vacía.");
+            var accepted = result.AcceptedEventIds.ToHashSet(StringComparer.Ordinal);
+            if (accepted.Count > 0) await store.DeleteAsync(accepted);
+            if (result.RejectedEventIds.Count > 0) { ScheduleRetry(); Console.WriteLine($"Servidor rechazó {result.RejectedEventIds.Count} eventos; siguen en la cola para revisión/reintento."); }
+            else { _failures=0; Interlocked.Exchange(ref _retryAfterUtcTicks,0); }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or JsonException) { ScheduleRetry(); Console.WriteLine($"Sin conexión; cola local conservada ({ex.Message})."); }
+        finally { _sync.Release(); }
+    }
+    private void ScheduleRetry() { var seconds=Math.Min(30,1 << Math.Min(_failures,5)); _failures++; Interlocked.Exchange(ref _retryAfterUtcTicks,DateTimeOffset.UtcNow.AddSeconds(seconds).UtcDateTime.Ticks); }
+}
+
+internal sealed class ActivityCapture : IDisposable
+{
+    private const uint EventSystemForeground = 0x0003;
+    private const int WmSessionChange = 0x02B1, WmQuit = 0x0012;
+    private const int WtsSessionLock = 0x7, WtsSessionUnlock = 0x8, WtsRemoteDisconnect = 0x4, WtsRemoteConnect = 0x3;
+    private const uint WineventOutOfContext = 0;
+    private readonly OutboxStore _store; private readonly Uploader _uploader; private readonly AgentConfig _config; private readonly BrowserUrlReader _urlReader;
+    private readonly Thread _messageThread; private readonly Timer _timer; private readonly WinEventDelegate _callback;
+    private readonly object _stateLock = new(); private readonly List<ActivityEvent> _ram = new();
+    private volatile bool _running = true; private IntPtr _hook; private ActivityEvent? _current;
+    private DateTimeOffset _lastSample, _lastDiskFlush, _idleStarted, _pausedAt; private bool _idle, _paused, _showingPopup; private RdpSessionState _session = RdpSessionState.Active;
+    private uint _messageThreadId;
+    private readonly string _sessionId = $"{Environment.MachineName}:{Process.GetCurrentProcess().SessionId}";
+    public string SessionId => _sessionId;
+    public ActivityCapture(OutboxStore store, Uploader uploader, AgentConfig config, BrowserUrlReader urlReader)
+    {
+        _store=store; _uploader=uploader; _config=config; _urlReader=urlReader; _callback=OnForeground;
+        _messageThread=new Thread(MessageLoop){IsBackground=true,Name="ProTime native events"}; _messageThread.SetApartmentState(ApartmentState.STA); _messageThread.Start();
+        _lastDiskFlush=DateTimeOffset.UtcNow; _timer=new Timer(OnTimer,null,1000,1000);
+    }
+    public void Run() { while (_running) Thread.Sleep(200); }
+    public void Stop()
+    {
+        if (!_running) return; _running=false; _timer.Dispose();
+        if (_messageThread.IsAlive && _messageThreadId != 0) PostThreadMessage(_messageThreadId,WmQuit,IntPtr.Zero,IntPtr.Zero);
+        FinalizeCurrent(); FlushRamAsync().GetAwaiter().GetResult();
+    }
+    private void MessageLoop()
+    {
+        _ = PeekMessage(out _,IntPtr.Zero,0,0,0);
+        _messageThreadId=GetCurrentThreadId();
+        _hook=SetWinEventHook(EventSystemForeground,EventSystemForeground,IntPtr.Zero,_callback,0,0,WineventOutOfContext);
+        var window=new SessionWindow(OnSessionChange);
+        CaptureForegroundNow();
+        while (_running && GetMessage(out var msg,IntPtr.Zero,0,0)>0) { TranslateMessage(ref msg); DispatchMessage(ref msg); }
+        window.Dispose(); if (_hook!=IntPtr.Zero) UnhookWinEvent(_hook);
+    }
+    private void OnForeground(IntPtr hook,uint evt,IntPtr hwnd,int objectId,int childId,uint threadId,uint eventTime)
+    {
+        if(hwnd==IntPtr.Zero) return;
+        try
+        {
+            var title=new StringBuilder(1024); GetWindowText(hwnd,title,title.Capacity); GetWindowThreadProcessId(hwnd,out var pid);
+            if(pid==0)return; using var p=Process.GetProcessById((int)pid); var path=new StringBuilder(4096); var size=path.Capacity;
+            if(!QueryFullProcessImageName(p.Handle,0,path,ref size))return;
+            var process=Path.GetFileName(path.ToString()); var url=_urlReader.ReadUrl(hwnd,process); var now=DateTimeOffset.UtcNow;
+            lock(_stateLock)
+            {
+                if(_paused||_idle||_showingPopup)return;
+                if(_current is { } c && c.ProcessName==process && c.WindowTitle==title.ToString() && c.BrowserUrl==url)return;
+                var changed=_current is not null;
+                FinalizeCurrentLocked(now); _current=NewEvent(ActivityEventType.ActivitySample,now,process,title.ToString(),url,0,false,0); _lastSample=now;
+                if(changed){FlushRamAsync().GetAwaiter().GetResult(); _lastDiskFlush=now; _= _uploader.FlushAsync();}
+            }
+        }
+        catch(Exception ex) { Console.Error.WriteLine($"No se pudo leer la ventana activa: {ex.Message}"); }
+    }
+    private async void OnTimer(object? state)
+    {
+        try { await TickAsync(); }
+        catch(Exception ex) { Console.Error.WriteLine($"Error en el ciclo de captura: {ex.Message}"); }
+    }
+    private async Task TickAsync()
+    {
+        var flush=false; var resumed=false; var resumedIdleSeconds=0; var now=DateTimeOffset.UtcNow;
+        if(!GetLastInputInfo(out var info))return;
+        var idleSeconds=(int)Math.Min(int.MaxValue,unchecked((uint)Environment.TickCount-info.LastInputTick)/1000);
+        lock(_stateLock)
+        {
+            if(_paused||_showingPopup)return;
+            if(!_idle && idleSeconds>=_config.IdleThresholdSeconds)
+            {
+                FinalizeCurrentLocked(now); _idle=true; _idleStarted=now.AddSeconds(-idleSeconds);
+                _ram.Add(NewEvent(ActivityEventType.IdleStarted,now,null,"",null,0,true,idleSeconds)); flush=true;
+            }
+            else if(_idle && idleSeconds<2)
+            {
+                _idle=false; resumed=true; var duration=(int)Math.Max(0,(now-_idleStarted).TotalSeconds); resumedIdleSeconds=duration;
+                _ram.Add(NewEvent(ActivityEventType.IdleResumed,now,null,"",null,duration,false,0)); flush=true;
+            }
+            if(!_idle && _current is { } c && (now-_lastSample).TotalSeconds>=_config.SamplingIntervalSeconds)
+            {
+                var elapsed=Math.Max(0,(int)(now-_lastSample).TotalSeconds);
+                _current=c with { DurationSeconds=c.DurationSeconds+elapsed,IdleSeconds=idleSeconds }; _lastSample=now;
+            }
+            if(!flush && _current is { DurationSeconds: > 0 } && (now-_lastDiskFlush).TotalSeconds>=60)
+            {
+                _ram.Add(_current with { CapturedAtUtc=now });
+                _current=_current with { EventId=Guid.NewGuid().ToString("N"),CapturedAtUtc=now,DurationSeconds=0 };
+                _lastSample=now;
+                flush=true;
+            }
+            if(_ram.Count>0 && (flush || (now-_lastDiskFlush).TotalSeconds>=60)) flush=true;
+        }
+        if(flush){await FlushRamAsync();_lastDiskFlush=now;}
+        await _uploader.FlushAsync();
+        if(resumed)ShowReturnPopup(resumedIdleSeconds,"inactividad");
+    }
+    private void OnSessionChange(int reason)
+    {
+        var now=DateTimeOffset.UtcNow; var resumed=false; var pausedSeconds=0; lock(_stateLock)
+        {
+            switch(reason)
+            {
+                case WtsSessionLock: case WtsRemoteDisconnect:
+                    FinalizeCurrentLocked(now); _paused=true; _pausedAt=now; _session=reason==WtsSessionLock?RdpSessionState.Locked:RdpSessionState.Disconnected;
+                    _ram.Add(NewEvent(reason==WtsSessionLock?ActivityEventType.SessionLocked:ActivityEventType.SessionDisconnected,now,null,"",null,0,false,0)); break;
+                case WtsSessionUnlock: case WtsRemoteConnect:
+                    pausedSeconds=_paused?(int)Math.Clamp((now-_pausedAt).TotalSeconds,0,int.MaxValue):0;
+                    _paused=false; _idle=false; _session=RdpSessionState.Active; resumed=true;
+                    _ram.Add(NewEvent(reason==WtsSessionUnlock?ActivityEventType.SessionUnlocked:ActivityEventType.SessionReconnected,now,null,"",null,0,false,0)); break;
+                default:return;
+            }
+        }
+        try { FlushRamAsync().GetAwaiter().GetResult(); _= _uploader.FlushAsync(); if(resumed){if(pausedSeconds>0)ShowReturnPopup(pausedSeconds,"bloqueo o desconexión RDP");else CaptureForegroundNow();} }
+        catch(Exception ex) { Console.Error.WriteLine($"No se pudo guardar el cambio de sesión: {ex.Message}"); }
+    }
+    private ActivityEvent NewEvent(ActivityEventType type,DateTimeOffset at,string? process,string title,string? url,int duration,bool isIdle,int idleSeconds) =>
+        new(Guid.NewGuid().ToString("N"),_config.UserId,_sessionId,Environment.MachineName,_session,type,at,duration,process,title,null,url,url is null?null:title,idleSeconds,isIdle);
+    private void FinalizeCurrent() { lock(_stateLock) FinalizeCurrentLocked(DateTimeOffset.UtcNow); }
+    private void CaptureForegroundNow() => OnForeground(IntPtr.Zero,EventSystemForeground,GetForegroundWindow(),0,0,0,0);
+    private void ShowReturnPopup(int elapsedSeconds,string reason)
+    {
+        var minutes=Math.Max(1,(int)Math.Round(elapsedSeconds/60d));
+        lock(_stateLock)_showingPopup=true;
+        try { MessageBox(IntPtr.Zero,$"Regresaste después de {minutes} min de {reason}. Cierra este aviso para continuar.","Pro Time",0x40); }
+        finally { lock(_stateLock)_showingPopup=false; }
+        CaptureForegroundNow();
+    }
+    private void FinalizeCurrentLocked(DateTimeOffset now)
+    {
+        if(_current is not { } c)return; var elapsed=Math.Max(0,(int)(now-_lastSample).TotalSeconds);
+        var total=c.DurationSeconds+elapsed;
+        if(total>0)_ram.Add(c with { CapturedAtUtc=now,DurationSeconds=total }); _current=null;
+    }
+    private async Task FlushRamAsync()
+    {
+        ActivityEvent[] batch; lock(_stateLock){if(_ram.Count==0)return;batch=_ram.ToArray();_ram.Clear();}
+        try{await _store.EnqueueAsync(batch);}catch{lock(_stateLock)_ram.InsertRange(0,batch);throw;}
+    }
+    public void Dispose()=>Stop();
+
+    [StructLayout(LayoutKind.Sequential)] private struct LastInputInfo { public uint Size; public uint LastInputTick; }
+    [StructLayout(LayoutKind.Sequential)] private struct NativeMessage { public IntPtr Hwnd; public uint Message; public IntPtr WParam,LParam; public uint Time; public int X,Y; }
+    private delegate void WinEventDelegate(IntPtr hook,uint evt,IntPtr hwnd,int objectId,int childId,uint threadId,uint eventTime);
+    private delegate IntPtr WindowProc(IntPtr hwnd,uint msg,IntPtr wParam,IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] private struct WindowClass { public uint Style; public WindowProc Proc; public int ClassExtra,WindowExtra; public IntPtr Instance,Icon,Cursor,Background; public string? MenuName; public string ClassName; }
+    private sealed class SessionWindow : IDisposable
+    {
+        private readonly WindowProc _proc; private readonly IntPtr _hwnd; private readonly Action<int> _handler; private readonly string _className="ProTimeSessionListener";
+        public SessionWindow(Action<int> handler)
+        {
+            _handler=handler;_proc=WndProc;var wc=new WindowClass{Proc=_proc,ClassName=_className,Instance=GetModuleHandle(null)};RegisterClass(ref wc);
+            _hwnd=CreateWindowEx(0,_className,"",0,0,0,0,0,new IntPtr(-3),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
+            if(_hwnd==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
+            if(!WtsRegisterSessionNotification(_hwnd,0))throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        private IntPtr WndProc(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp){if(msg==WmSessionChange)_handler(wp.ToInt32());return DefWindowProc(hwnd,msg,wp,lp);}
+        public void Dispose(){WtsUnRegisterSessionNotification(_hwnd);DestroyWindow(_hwnd);GC.KeepAlive(_proc);}
+    }
+    [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr SetWinEventHook(uint min,uint max,IntPtr module,WinEventDelegate callback,uint process,uint thread,uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int max);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",EntryPoint="MessageBoxW",CharSet=CharSet.Unicode)] private static extern int MessageBox(IntPtr hwnd,string text,string caption,uint type);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern bool QueryFullProcessImageName(IntPtr process,int flags,StringBuilder name,ref int size);
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInputInfo info);
+    private static bool GetLastInputInfo(out LastInputInfo info){info=new LastInputInfo{Size=(uint)Marshal.SizeOf<LastInputInfo>()};return GetLastInputInfo(ref info);}
+    [DllImport("user32.dll")] private static extern int GetMessage(out NativeMessage msg,IntPtr hwnd,uint min,uint max);
+    [DllImport("user32.dll")] private static extern bool PeekMessage(out NativeMessage msg,IntPtr hwnd,uint min,uint max,uint remove);
+    [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint threadId,uint msg,IntPtr wp,IntPtr lp);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref NativeMessage msg);
+    [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref NativeMessage msg);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern ushort RegisterClass(ref WindowClass wc);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern IntPtr GetModuleHandle(string? moduleName);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern IntPtr CreateWindowEx(uint ex,string cls,string title,uint style,int x,int y,int width,int height,IntPtr parent,IntPtr menu,IntPtr instance,IntPtr param);
+    [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("wtsapi32.dll",SetLastError=true)] private static extern bool WtsRegisterSessionNotification(IntPtr hwnd,uint flags);
+    [DllImport("wtsapi32.dll")] private static extern bool WtsUnRegisterSessionNotification(IntPtr hwnd);
+}

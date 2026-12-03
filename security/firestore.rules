@@ -13,71 +13,78 @@ service cloud.firestore {
         : null;
     }
 
-    function hasRole(role) {
-      return getUserRole() == role;
-    }
-
     function isAdminOrSupervisor() {
-      return hasRole('ADMIN') || hasRole('SUPERVISOR');
+      return getUserRole() == 'ADMIN' || getUserRole() == 'SUPERVISOR';
     }
 
-    function isValidOwnerCreate() {
+    function isOwnerCreate() {
       return isSignedIn()
         && request.resource.data.userId is string
         && request.resource.data.userId == request.auth.uid;
     }
 
-    function isValidOwnerUpdate() {
+    function isOwnerUpdate() {
       return isSignedIn()
         && resource.data.userId == request.auth.uid
         && request.resource.data.userId == resource.data.userId;
     }
 
-    // Perfil del colaborador: solo el propio usuario
+    // Perfil de usuario: el usuario no puede cambiar su propio role ni idleThresholdSeconds
     match /users/{userId} {
       allow read: if isSignedIn() && (request.auth.uid == userId || isAdminOrSupervisor());
-      allow create: if isSignedIn() && request.auth.uid == userId;
-      allow update: if isSignedIn() && (request.auth.uid == userId || isAdminOrSupervisor());
+      allow create: if isSignedIn()
+        && request.auth.uid == userId
+        && !('idleThresholdSeconds' in request.resource.data);
+      allow update: if isAdminOrSupervisor()
+        || (
+          isSignedIn()
+          && request.auth.uid == userId
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'idleThresholdSeconds'])
+        );
       allow delete: if isAdminOrSupervisor();
     }
 
-    // Catálogo de clientes, rutas y procesos: lectura autenticada; escritura solo Admin
+    // Catálogo de procesos y clientes: solo lectura para OPERATOR, escritura solo ADMIN/SUPERVISOR
     match /processCatalog/{docId} {
       allow read: if isSignedIn();
       allow create, update, delete: if isAdminOrSupervisor();
     }
 
-    // Eventos/actividades del agente
+    match /clients/{docId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdminOrSupervisor();
+    }
+
+    // Actividades crudas del agente
     match /activities/{docId} {
       allow read: if isSignedIn()
         && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
-      allow create: if isValidOwnerCreate();
-      allow update: if isValidOwnerUpdate();
+      allow create: if isOwnerCreate();
+      allow update: if isOwnerUpdate();
       allow delete: if isSignedIn()
         && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
     }
 
-    // Sugerencias de conciliación diaria
+    // Sugerencias de tiempo
     match /timeSuggestions/{docId} {
       allow read: if isSignedIn()
         && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
-      allow create: if isValidOwnerCreate();
-      allow update: if isValidOwnerUpdate();
+      allow create: if isOwnerCreate();
+      allow update: if isOwnerUpdate();
       allow delete: if isSignedIn()
         && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
     }
 
-    // Entradas confirmadas / flujo LEA_MEMORY
+    // Bloques confirmados / flujo LEA_MEMORY: solo el dueño o ADMIN/SUPERVISOR pueden leer/editar
     match /timeEntries/{docId} {
       allow read: if isSignedIn()
         && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
-      allow create: if isValidOwnerCreate()
-        && request.resource.data.sourceFlow == 'LEA_MEMORY';
-      allow update: if isValidOwnerUpdate() || isAdminOrSupervisor();
+      allow create: if isOwnerCreate();
+      allow update: if isOwnerUpdate() || isAdminOrSupervisor();
       allow delete: if isAdminOrSupervisor();
     }
 
-    // Baseline fail-closed por defecto
+    // Todo lo demás bloqueado por defecto
     match /{document=**} {
       allow read, write: if false;
     }

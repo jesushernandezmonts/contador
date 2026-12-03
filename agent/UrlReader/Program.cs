@@ -20,7 +20,13 @@ internal static class Program
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
                     foreach (AutomationElement element in edits)
                     {
-                        var candidate = element.GetCurrentPropertyValue(AutomationElement.ValueValueProperty) as string;
+                        if (!element.TryGetCurrentPattern(ValuePattern.Pattern, out var patternObj) || patternObj is not ValuePattern valuePattern) continue;
+                        var candidate = valuePattern.Current.Value?.Trim();
+                        if (string.IsNullOrWhiteSpace(candidate)) continue;
+                        if (!candidate.Contains("://", StringComparison.Ordinal) && candidate.Contains('.', StringComparison.Ordinal) && !candidate.Contains(' ', StringComparison.Ordinal))
+                        {
+                            candidate = "https://" + candidate;
+                        }
                         if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) continue;
                         result = uri.ToString();
                         break;

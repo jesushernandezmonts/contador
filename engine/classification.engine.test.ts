@@ -132,3 +132,46 @@ describe('Prueba 2 - Casos clave del spec', () => {
     expect(impuestosBlock?.clientId).toBe('bs_ecologico');
   });
 });
+
+
+describe('Catálogo oficial de 14 procesos - palabras clave', () => {
+  const officialCatalog: EngineCatalogs = {
+    ...catalogs,
+    processCatalog: [
+      { id: 'constancias_32d', name: 'CONSTANCIA DE SITUACION FISCAL Y 32-D (IMSS-SAT-INFO)', description: '', processNames: [], urlPatterns: [], titleKeywords: ['32-d', 'situacion fiscal'], isActive: true, sortOrder: 1 },
+      { id: 'diot', name: 'INFORMATIVA FEDERAL DIOT', description: '', processNames: [], urlPatterns: [], titleKeywords: ['diot'], isActive: true, sortOrder: 5 },
+      { id: 'ss_sua_sipare_idse', name: 'S.S. SUA-SIPARE-IDSE-CONCILIACION', description: '', processNames: [], urlPatterns: [], titleKeywords: ['sua', 'sipare', 'idse'], isActive: true, sortOrder: 6 },
+      { id: 'movimientos_imss', name: 'MOVIMIENTOS IMSS', description: '', processNames: [], urlPatterns: [], titleKeywords: ['imss'], isActive: true, sortOrder: 7 },
+      { id: 'contabilidad_electronica', name: 'CONTABILIDAD ELECTRONICA', description: '', processNames: [], urlPatterns: [], titleKeywords: ['contabilidad electronica'], isActive: true, sortOrder: 8 },
+      { id: 'informativas_icsoe_sisub_siroc', name: 'INFORMATIVAS S.S. ICSOE-SISUB-SIROC', description: '', processNames: [], urlPatterns: [], titleKeywords: ['icsoe', 'sisub', 'siroc'], isActive: true, sortOrder: 9 },
+      { id: 'estados_financieros', name: 'ESTADOS FINANCIEROS', description: '', processNames: [], urlPatterns: [], titleKeywords: ['estados financieros'], isActive: true, sortOrder: 10 },
+      { id: 'papeles_trabajo_impuestos', name: 'PAPELES DE TRABAJO - DETERM. DE IMPUESTOS', description: '', processNames: [], urlPatterns: [], titleKeywords: ['papeles de trabajo', 'determinacion'], isActive: true, sortOrder: 12 },
+      { id: 'defensa_fiscal', name: 'MEDIOS DE DEFENSA', description: '', processNames: [], urlPatterns: [], titleKeywords: ['defensa', 'recurso'], isActive: true, sortOrder: 13 },
+      { id: 'atencion_cliente_reunion', name: 'ATENCION A CLIENTE - REUNION', description: '', processNames: [], urlPatterns: [], titleKeywords: ['atencion a cliente', 'reunion'], isActive: true, sortOrder: 14 },
+    ],
+  };
+
+  it.each([
+    ['Opinion 32-D y situacion fiscal', 'constancias_32d'],
+    ['Carga batch DIOT Noviembre', 'diot'],
+    ['Conciliacion SUA y SIPARE', 'ss_sua_sipare_idse'],
+    ['Movimientos afiliatorios IMSS', 'movimientos_imss'],
+    ['Envio Contabilidad Electronica SAT', 'contabilidad_electronica'],
+    ['Informativa ICSOE y SISUB', 'informativas_icsoe_sisub_siroc'],
+    ['Estados Financieros Q3.xlsx', 'estados_financieros'],
+    ['Papeles de trabajo determinacion ISR', 'papeles_trabajo_impuestos'],
+    ['Recurso de revocacion defensa fiscal', 'defensa_fiscal'],
+    ['Reunion atencion a cliente', 'atencion_cliente_reunion'],
+  ])('clasifica "%s" como "%s"', (windowTitle, expectedProcessId) => {
+    const engine = new ClassificationEngine(officialCatalog);
+    const blocks = engine.execute([
+      createEvent('user1', 0, {
+        filePath: 'Z:\\Clientes\\ACME\\doc.xlsx',
+        windowTitle,
+      }),
+    ]);
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].processId).toBe(expectedProcessId);
+  });
+});

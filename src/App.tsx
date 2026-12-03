@@ -8,7 +8,7 @@ import {
 } from './components';
 import Login from './components/Login/Login';
 import type { IConciliacionService } from './models';
-import { mockConciliacionService } from './services/mockConciliacionService';
+import { emulatorConciliacionService } from './services/emulatorConciliacionService';
 import { logout } from './services/authService';
 import { isSoundEnabled, playSound, setSoundEnabled } from './utils/soundEffects';
 import { useAuthRole } from './utils/useAuthRole';
@@ -45,8 +45,8 @@ function AppShell({ service, userEmail, role, onLogout }: AppShellProps) {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-brand">
-          <h1>Contador · UI Aislada</h1>
-          <span className="badge-mock">Mock Local</span>
+          <h1>Contador · Time Tracker</h1>
+          <span className="badge-mock">Firebase Emulators</span>
           {userEmail && (
             <span className="badge-mock" aria-live="polite">
               {userEmail} · rol: {role ?? 'sin rol'}
@@ -145,7 +145,7 @@ function AuthenticatedApp({ service }: { service: IConciliacionService }) {
   );
 }
 
-export function App({ service = mockConciliacionService, requireAuth = false }: AppProps) {
+export function App({ service = emulatorConciliacionService, requireAuth = false }: AppProps) {
   if (requireAuth) return <AuthenticatedApp service={service} />;
   return <AppShell service={service} />;
 }

@@ -18,7 +18,10 @@ service cloud.firestore {
     }
 
     function isSupervisorOrAdmin() {
-      return hasRole('SUPERVISOR') || hasRole('ADMIN');
+      return hasRole('SUPERVISOR')
+        || hasRole('ADMIN')
+        || hasRole('supervisor')
+        || hasRole('admin');
     }
 
     function isOwnerCreate() {
@@ -84,6 +87,14 @@ service cloud.firestore {
       allow update: if isOwnerUpdate();
       allow delete: if isSignedIn()
         && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
+    }
+
+    // Bloques consolidados de conciliación diaria: lectura solo del dueño o SUPERVISOR/ADMIN;
+    // escrituras únicamente vía Cloud Functions (Admin SDK).
+    match /dailyBlocks/{docId} {
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
+      allow create, update, delete: if false;
     }
 
     // Entradas confirmadas / flujo LEA_MEMORY:

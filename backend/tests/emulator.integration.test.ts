@@ -399,13 +399,13 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
 
     expect(configRes.ok).toBe(true);
     expect(configRes.result?.idleThresholdMinutes).toBe(7);
-    expect(configRes.result?.processCatalog.map((p) => p.name)).toEqual([
-      'Nóminas',
-      'Constancias Sit. Fis / 32-D',
-      'Contabilidad',
-      'Determinación Imptos.',
-      'Defensa fiscal',
-    ]);
+    expect(configRes.result?.processCatalog).toHaveLength(14);
+    expect(configRes.result?.processCatalog.map((p) => p.name)).toContain(
+      'CONSTANCIA DE SITUACION FISCAL Y 32-D (IMSS-SAT-INFO)',
+    );
+    expect(configRes.result?.processCatalog.map((p) => p.name)).toContain(
+      'ATENCION A CLIENTE - REUNION',
+    );
     expect(configRes.result?.clients).toHaveLength(1);
     expect(configRes.result?.clients[0].folderPaths).toEqual(['Z:\\Clientes\\Mock']);
   });

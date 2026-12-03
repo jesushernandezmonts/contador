@@ -1,23 +1,34 @@
 import { useState } from 'react';
-import { Bell, CheckSquare, Settings, Users, Volume2, VolumeX } from 'lucide-react';
+import { Bell, CheckSquare, LogOut, Settings, Users, Volume2, VolumeX } from 'lucide-react';
 import {
   AdminPanel,
   BandejaConciliacion,
   ClientesPanel,
   PopupRetorno,
 } from './components';
+import Login from './components/Login/Login';
 import type { IConciliacionService } from './models';
 import { mockConciliacionService } from './services/mockConciliacionService';
+import { logout } from './services/authService';
 import { isSoundEnabled, playSound, setSoundEnabled } from './utils/soundEffects';
+import { useAuthRole } from './utils/useAuthRole';
 import './styles/app.css';
 
 type Tab = 'bandeja' | 'clientes' | 'admin';
 
 export interface AppProps {
   service?: IConciliacionService;
+  requireAuth?: boolean;
 }
 
-export function App({ service = mockConciliacionService }: AppProps) {
+interface AppShellProps {
+  service: IConciliacionService;
+  userEmail?: string | null;
+  role?: string | null;
+  onLogout?: () => void;
+}
+
+function AppShell({ service, userEmail, role, onLogout }: AppShellProps) {
   const [tab, setTab] = useState<Tab>('bandeja');
   const [popupOpen, setPopupOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -36,6 +47,11 @@ export function App({ service = mockConciliacionService }: AppProps) {
         <div className="topbar-brand">
           <h1>Contador · UI Aislada</h1>
           <span className="badge-mock">Mock Local</span>
+          {userEmail && (
+            <span className="badge-mock" aria-live="polite">
+              {userEmail} · rol: {role ?? 'sin rol'}
+            </span>
+          )}
         </div>
 
         <nav className="nav-tabs" aria-label="Navegación principal">
@@ -83,6 +99,12 @@ export function App({ service = mockConciliacionService }: AppProps) {
           >
             {audioOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
           </button>
+          {onLogout && (
+            <button type="button" className="btn btn-sm" onClick={onLogout}>
+              <LogOut size={15} />
+              Salir
+            </button>
+          )}
         </nav>
       </header>
 
@@ -105,6 +127,27 @@ export function App({ service = mockConciliacionService }: AppProps) {
       />
     </div>
   );
+}
+
+function AuthenticatedApp({ service }: { service: IConciliacionService }) {
+  const { user, role, loading } = useAuthRole();
+
+  if (loading) return <p role="status">Cargando…</p>;
+  if (!user) return <Login />;
+
+  return (
+    <AppShell
+      service={service}
+      userEmail={user.email}
+      role={role}
+      onLogout={() => void logout()}
+    />
+  );
+}
+
+export function App({ service = mockConciliacionService, requireAuth = false }: AppProps) {
+  if (requireAuth) return <AuthenticatedApp service={service} />;
+  return <AppShell service={service} />;
 }
 
 export default App;

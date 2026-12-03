@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc",
     "test": "vitest run",
+    "seed:emulator": "npm run build && node lib/backend/scripts/seed.js",
     "test:emulator": "npm run build && node -e \"require('child_process').execSync('npx firebase emulators:exec --project demo-timetracker --only auth,firestore,functions \\\"npm --prefix backend test\\\"', { cwd: require('path').resolve(__dirname, '..'), stdio: 'inherit' })\""
   },
   "dependencies": {

@@ -28,6 +28,7 @@ export function CronometroEnVivo({
 }: CronometroEnVivoProps) {
   const [running, setRunning] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [startedAt, setStartedAt] = useState<string | null>(null);
   const [clienteId, setClienteId] = useState('');
   const [procesoId, setProcesoId] = useState('');
   const [saving, setSaving] = useState(false);
@@ -53,6 +54,12 @@ export function CronometroEnVivo({
 
   const handleToggle = () => {
     playSound('tick');
+    if (!running && !startedAt) {
+      const now = new Date();
+      setStartedAt(
+        `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+      );
+    }
     setRunning((prev) => !prev);
   };
 
@@ -60,6 +67,7 @@ export function CronometroEnVivo({
     playSound('action');
     setRunning(false);
     setElapsedSec(0);
+    setStartedAt(null);
   };
 
   const handleRegistrar = async () => {
@@ -68,16 +76,16 @@ export function CronometroEnVivo({
     try {
       const minutos = Math.max(1, Math.round(elapsedSec / 60));
       const now = new Date();
-      const hh = String(now.getHours()).padStart(2, '0');
-      const mm = String(now.getMinutes()).padStart(2, '0');
+      const fallbackHora = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       await onRegistrarTiempo({
         clienteId,
         procesoId,
         duracionMinutos: minutos,
-        horaInicio: `${hh}:${mm}`,
+        horaInicio: startedAt ?? fallbackHora,
       });
       setRunning(false);
       setElapsedSec(0);
+      setStartedAt(null);
     } finally {
       setSaving(false);
     }
@@ -88,6 +96,7 @@ export function CronometroEnVivo({
       <div className="timer-status">
         <span className={`timer-dot ${running ? 'pulse' : ''}`} aria-hidden="true" />
         <span className="timer-digits">{formatClock(elapsedSec)}</span>
+        {startedAt && <span className="timer-started-tag">Inicio {startedAt}</span>}
       </div>
 
       <div className="timer-selectors">

@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Briefcase,
+  Building2,
+  Calendar,
   Check,
+  CheckCircle2,
+  Clock,
   Edit3,
   GitMerge,
+  Hourglass,
+  Monitor,
+  Paperclip,
   Plus,
   RefreshCw,
   Scissors,
@@ -32,6 +41,7 @@ export interface BandejaConciliacionProps {
   service: IConciliacionService;
   fecha?: string;
   refreshTrigger?: number;
+  searchQuery?: string;
 }
 
 type ModalState =
@@ -52,6 +62,7 @@ export function BandejaConciliacion({
   service,
   fecha = FECHA_DEMO,
   refreshTrigger = 0,
+  searchQuery = '',
 }: BandejaConciliacionProps) {
   const [bloques, setBloques] = useState<BloqueTiempo[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -59,6 +70,7 @@ export function BandejaConciliacion({
   const [filtroEstado, setFiltroEstado] = useState<EstadoBloque | 'todos'>('todos');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeBloqueId, setActiveBloqueId] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
@@ -73,14 +85,22 @@ export function BandejaConciliacion({
   const [formError, setFormError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    const [b, c, p] = await Promise.all([
-      service.getBloques(fecha),
-      service.getClientes(),
-      service.getProcesos(),
-    ]);
-    setBloques(b);
-    setClientes(c);
-    setProcesos(p);
+    try {
+      const [b, c, p] = await Promise.all([
+        service.getBloques(fecha),
+        service.getClientes(),
+        service.getProcesos(),
+      ]);
+      setBloques(b);
+      setClientes(c);
+      setProcesos(p);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudieron cargar los bloques del día.',
+      );
+    } finally {
+      setLoading(false);
+    }
   }, [service, fecha]);
 
   useEffect(() => {
@@ -109,20 +129,65 @@ export function BandejaConciliacion({
 
   const stats = useMemo(() => {
     const activos = bloques.filter((b) => b.estado !== 'descartado');
+    const totalMin = activos.reduce((acc, b) => acc + b.duracionMinutos, 0);
+    const confirmadosMin = bloques
+      .filter((b) => b.estado === 'confirmado')
+      .reduce((acc, b) => acc + b.duracionMinutos, 0);
+    const pendientesMin = bloques
+      .filter((b) => b.estado === 'pendiente')
+      .reduce((acc, b) => acc + b.duracionMinutos, 0);
+    const sinClasificarMin = bloques
+      .filter((b) => b.estado === 'sin_clasificar')
+      .reduce((acc, b) => acc + b.duracionMinutos, 0);
     return {
-      totalMin: activos.reduce((acc, b) => acc + b.duracionMinutos, 0),
-      confirmadosMin: bloques
-        .filter((b) => b.estado === 'confirmado')
-        .reduce((acc, b) => acc + b.duracionMinutos, 0),
+      totalMin,
+      confirmadosMin,
+      pendientesMin,
+      sinClasificarMin,
+      pctConfirmado: totalMin > 0 ? Math.round((confirmadosMin / totalMin) * 100) : 0,
       pendientesCount: bloques.filter((b) => b.estado === 'pendiente').length,
       sinClasificarCount: bloques.filter((b) => b.estado === 'sin_clasificar').length,
     };
   }, [bloques]);
 
   const bloquesFiltrados = useMemo(() => {
-    if (filtroEstado === 'todos') return bloques;
-    return bloques.filter((b) => b.estado === filtroEstado);
-  }, [bloques, filtroEstado]);
+    const byEstado =
+      filtroEstado === 'todos'
+        ? bloques
+        : bloques.filter((b) => b.estado === filtroEstado);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return byEstado;
+    return byEstado.filter((b) => {
+      const cli = b.clienteId ? clienteMap.get(b.clienteId)?.nombre ?? '' : '';
+      const proc = b.procesoId ? procesoMap.get(b.procesoId)?.nombre ?? '' : '';
+      return (
+        cli.toLowerCase().includes(q) ||
+        proc.toLowerCase().includes(q) ||
+        (b.appOrigen ?? '').toLowerCase().includes(q) ||
+        (b.tituloVentana ?? '').toLowerCase().includes(q) ||
+        (b.notas ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [bloques, filtroEstado, searchQuery, clienteMap, procesoMap]);
+
+  const resumenClientes = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const b of bloques) {
+      if (b.estado === 'descartado') continue;
+      const key = b.clienteId ?? '__sin_cliente__';
+      totals.set(key, (totals.get(key) ?? 0) + b.duracionMinutos);
+    }
+    return Array.from(totals.entries())
+      .map(([id, minutos]) => ({
+        id,
+        nombre:
+          id === '__sin_cliente__'
+            ? 'Sin asignar'
+            : clienteMap.get(id)?.nombre ?? 'Cliente',
+        minutos,
+      }))
+      .sort((a, b) => b.minutos - a.minutos);
+  }, [bloques, clienteMap]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -314,47 +379,125 @@ export function BandejaConciliacion({
 
   return (
     <section aria-label="Bandeja de Conciliación Diaria">
-      <div className="panel-header">
-        <div>
-          <h2>Bandeja de Conciliación Diaria</h2>
-          <p className="panel-subtitle">
-            Fecha: <strong>{fecha}</strong> · Revisa, clasifica y confirma los bloques de tiempo.
-          </p>
+      <div className="hero-banner">
+        <div className="hero-left">
+          <div className="hero-calendar-art" aria-hidden="true">
+            <svg width="68" height="68" viewBox="0 0 68 68" fill="none">
+              <rect x="8" y="14" width="46" height="44" rx="9" fill="#ffffff" stroke="#cbd5e1" strokeWidth="2" />
+              <path d="M8 23C8 18.0294 12.0294 14 17 14H45C49.9706 14 54 18.0294 54 23V27H8V23Z" fill="#475569" />
+              <rect x="17" y="9" width="4" height="9" rx="2" fill="#334155" />
+              <rect x="29" y="9" width="4" height="9" rx="2" fill="#334155" />
+              <rect x="41" y="9" width="4" height="9" rx="2" fill="#334155" />
+              <rect x="15" y="33" width="8" height="7" rx="2" fill="#e2e8f0" />
+              <rect x="27" y="33" width="8" height="7" rx="2" fill="#e2e8f0" />
+              <rect x="39" y="33" width="8" height="7" rx="2" fill="#e2e8f0" />
+              <rect x="15" y="44" width="8" height="7" rx="2" fill="#e2e8f0" />
+              <rect x="27" y="44" width="8" height="7" rx="2" fill="#e2e8f0" />
+              <circle cx="49" cy="49" r="12" fill="#78b848" stroke="#ffffff" strokeWidth="2.5" />
+              <path d="M44 49.2L47.4 52.6L54.2 45.8" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+          <div>
+            <span className="hero-eyebrow">Conciliación Diaria de Horas</span>
+            <h2>Bandeja de Conciliación Diaria</h2>
+            <p className="hero-subtitle">
+              <span className="date-pill">
+                <Calendar size={13} aria-hidden="true" />
+                Fecha: <strong>{fecha}</strong>
+              </span>
+              Revisa, clasifica y confirma los bloques de tiempo de tu jornada.
+            </p>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div className="hero-actions">
           <button
             type="button"
-            className="btn"
+            className="btn hero-btn-secondary"
             disabled={selectedIds.length < 2}
+            title={
+              selectedIds.length < 2
+                ? 'Marca las casillas de 2 o más bloques para unirlos en uno solo'
+                : 'Unir los bloques seleccionados'
+            }
             onClick={handleFusionar}
           >
             <GitMerge size={16} />
             Fusionar ({selectedIds.length})
           </button>
-          <button type="button" className="btn btn-primary" onClick={openManual}>
+          <button type="button" className="btn hero-btn-primary" onClick={openManual}>
             <Plus size={16} />+ Manual
           </button>
         </div>
       </div>
 
-      <CronometroEnVivo
-        clientes={clientes}
-        procesos={procesos}
-        onRegistrarTiempo={async ({ clienteId, procesoId, duracionMinutos, horaInicio }) => {
-          setErrorMsg(null);
-          await service.crearBloqueManual({
-            fecha,
-            horaInicio,
-            duracionMinutos,
-            clienteId,
-            procesoId,
-            notas: 'Registrado desde cronómetro en vivo',
-          });
-          playSound('confirm');
-          setInfoMsg(`Tiempo registrado desde cronómetro (${formatDuracion(duracionMinutos)}).`);
-          await loadData();
-        }}
-      />
+      <div className="guide-strip" aria-label="Guía rápida de uso">
+        <div className="guide-step">
+          <span className="guide-num">1</span>
+          <span>
+            <strong>Clasifica</strong> los bloques en terracota con <em>Reasignar</em>
+          </span>
+        </div>
+        <div className="guide-step">
+          <span className="guide-num">2</span>
+          <span>
+            <strong>Ajusta o fusiona</strong> marcando 2+ casillas si trabajaste seguido
+          </span>
+        </div>
+        <div className="guide-step">
+          <span className="guide-num">3</span>
+          <span>
+            <strong>Confirma</strong> cada bloque para cerrar tu balance del día
+          </span>
+        </div>
+      </div>
+
+      <div className="stats-grid">
+        <div className="stat-card stat-total">
+          <div className="stat-head">
+            <div className="stat-label">Total del día</div>
+            <span className="stat-icon stat-icon-total" aria-hidden="true">
+              <Clock size={16} />
+            </span>
+          </div>
+          <div className="stat-value">{formatDuracion(stats.totalMin)}</div>
+          <div className="stat-foot">Jornada activa registrada</div>
+        </div>
+        <div className="stat-card stat-confirmed">
+          <div className="stat-head">
+            <div className="stat-label">Confirmado</div>
+            <span className="stat-icon stat-icon-confirmed" aria-hidden="true">
+              <CheckCircle2 size={16} />
+            </span>
+          </div>
+          <div className="stat-value">{formatDuracion(stats.confirmadosMin)}</div>
+          <div className="stat-mini-bar" aria-hidden="true">
+            <div
+              className="stat-mini-fill"
+              style={{ width: `${stats.pctConfirmado}%` }}
+            />
+          </div>
+        </div>
+        <div className="stat-card stat-pending">
+          <div className="stat-head">
+            <div className="stat-label">Pendientes</div>
+            <span className="stat-icon stat-icon-pending" aria-hidden="true">
+              <Hourglass size={16} />
+            </span>
+          </div>
+          <div className="stat-value">{stats.pendientesCount}</div>
+          <div className="stat-foot">{formatDuracion(stats.pendientesMin)} por revisar</div>
+        </div>
+        <div className="stat-card stat-unclassified">
+          <div className="stat-head">
+            <div className="stat-label">Sin clasificar</div>
+            <span className="stat-icon stat-icon-unclassified" aria-hidden="true">
+              <AlertTriangle size={16} />
+            </span>
+          </div>
+          <div className="stat-value">{stats.sinClasificarCount}</div>
+          <div className="stat-foot">{formatDuracion(stats.sinClasificarMin)} sin asignar</div>
+        </div>
+      </div>
 
       <TimelineInteractiva
         bloques={bloques}
@@ -367,61 +510,84 @@ export function BandejaConciliacion({
           if (filtroEstado !== 'todos' && filtroEstado !== bloque.estado) {
             setFiltroEstado('todos');
           }
+          window.requestAnimationFrame(() => {
+            document
+              .getElementById(`bloque-${bloque.id}`)
+              ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+          });
         }}
       />
 
-      <div className="stats-grid">
-        <div className="stat-card">
-          <div className="stat-label">Total del día</div>
-          <div className="stat-value">{formatDuracion(stats.totalMin)}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Confirmado</div>
-          <div className="stat-value">{formatDuracion(stats.confirmadosMin)}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Pendientes</div>
-          <div className="stat-value">{stats.pendientesCount}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Sin clasificar</div>
-          <div className="stat-value">{stats.sinClasificarCount}</div>
-        </div>
-      </div>
-
-      {errorMsg && (
-        <div className="alert-error" role="alert">
-          {errorMsg}
-        </div>
-      )}
-      {infoMsg && (
-        <div className="alert-info" role="status">
-          {infoMsg}
-        </div>
-      )}
-
-      <div className="toolbar">
-        <div className="filter-pills" role="tablist" aria-label="Filtrar bloques por estado">
-          {(['todos', 'sin_clasificar', 'pendiente', 'confirmado', 'descartado'] as const).map(
-            (estado) => (
+      <div className="bandeja-grid">
+        <div className="bandeja-main">
+          {errorMsg && (
+            <div className="alert-error alert-dismissible" role="alert">
+              <span>{errorMsg}</span>
               <button
-                key={estado}
                 type="button"
-                role="tab"
-                aria-selected={filtroEstado === estado}
-                className={`pill ${filtroEstado === estado ? 'active' : ''}`}
-                onClick={() => setFiltroEstado(estado)}
+                className="alert-close"
+                aria-label="Cerrar aviso de error"
+                onClick={() => setErrorMsg(null)}
               >
-                {estado === 'todos' ? 'Todos' : ESTADO_LABELS[estado]}
+                ×
               </button>
-            ),
+            </div>
           )}
-        </div>
-      </div>
+          {infoMsg && (
+            <div className="alert-info alert-dismissible" role="status">
+              <span>{infoMsg}</span>
+              <button
+                type="button"
+                className="alert-close"
+                aria-label="Cerrar aviso"
+                onClick={() => setInfoMsg(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
 
-      <div className="bloque-list">
-        {bloquesFiltrados.length === 0 ? (
-          <div className="card">No hay bloques para el filtro seleccionado.</div>
+          <div className="toolbar">
+            <div className="filter-pills" role="tablist" aria-label="Filtrar bloques por estado">
+              {(['todos', 'sin_clasificar', 'pendiente', 'confirmado', 'descartado'] as const).map(
+                (estado) => (
+                  <button
+                    key={estado}
+                    type="button"
+                    role="tab"
+                    aria-selected={filtroEstado === estado}
+                    className={`pill ${filtroEstado === estado ? 'active' : ''}`}
+                    onClick={() => setFiltroEstado(estado)}
+                  >
+                    {estado === 'todos' ? 'Todos' : ESTADO_LABELS[estado]}
+                  </button>
+                ),
+              )}
+            </div>
+            <span className="toolbar-count">
+              {bloquesFiltrados.length}{' '}
+              {bloquesFiltrados.length === 1 ? 'registro' : 'registros'}
+            </span>
+          </div>
+
+          <div className="bloque-list">
+        {loading ? (
+          <div className="card" role="status">
+            Cargando bloques del día…
+          </div>
+        ) : bloquesFiltrados.length === 0 ? (
+          <div className="card empty-state-card">
+            <span>No hay bloques para el filtro seleccionado.</span>
+            {filtroEstado !== 'todos' && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setFiltroEstado('todos')}
+              >
+                Ver todos los bloques
+              </button>
+            )}
+          </div>
         ) : (
           bloquesFiltrados.map((bloque) => {
             const cliente = bloque.clienteId ? clienteMap.get(bloque.clienteId) : null;
@@ -430,6 +596,7 @@ export function BandejaConciliacion({
 
             return (
               <article
+                id={`bloque-${bloque.id}`}
                 key={bloque.id}
                 className={`bloque-card ${
                   bloque.estado === 'sin_clasificar'
@@ -457,6 +624,9 @@ export function BandejaConciliacion({
                     <span className="bloque-duration">
                       {formatDuracion(bloque.duracionMinutos)}
                     </span>
+                  </div>
+
+                  <div className="bloque-badges">
                     <span className={`status-badge status-${bloque.estado}`}>
                       {ESTADO_LABELS[bloque.estado]}
                     </span>
@@ -466,9 +636,88 @@ export function BandejaConciliacion({
                       </span>
                     )}
                   </div>
+                </div>
 
-                  <div className="bloque-actions">
-                    {bloque.estado !== 'confirmado' && bloque.estado !== 'descartado' && (
+                <div className="bloque-meta">
+                  <span className="meta-chip">
+                    <Building2 size={13} aria-hidden="true" />
+                    <strong>Cliente:</strong> {cliente ? cliente.nombre : 'Sin asignar'}
+                  </span>
+                  <span className="meta-chip">
+                    <Briefcase size={13} aria-hidden="true" />
+                    <strong>Proceso:</strong> {proceso ? proceso.nombre : 'Sin asignar'}
+                  </span>
+                  {bloque.appOrigen && (
+                    <span className="meta-chip">
+                      <Monitor size={13} aria-hidden="true" />
+                      <strong>App:</strong> {bloque.appOrigen}
+                    </span>
+                  )}
+                </div>
+
+                {bloque.tituloVentana && (
+                  <div className="bloque-window-line">
+                    <Paperclip size={13} aria-hidden="true" />
+                    <span>Ventana:</span> <code>{bloque.tituloVentana}</code>
+                  </div>
+                )}
+
+                {bloque.notas && (
+                  <div style={{ fontSize: '0.85rem' }}>
+                    <strong>Notas:</strong> {bloque.notas}
+                  </div>
+                )}
+
+                {bloque.estado === 'sin_clasificar' && (
+                  <div className="bloque-guide-hint">
+                    Paso recomendado: pulsa <strong>Reasignar</strong> para asignar cliente y proceso antes de confirmar.
+                  </div>
+                )}
+
+                {bloque.motivoUltimoAjuste && (
+                  <div className="bloque-note-box">
+                    <strong>Último motivo:</strong> {bloque.motivoUltimoAjuste}
+                  </div>
+                )}
+
+                {bloque.estado !== 'descartado' && (
+                  <div className="bloque-actions-bar">
+                    <div className="bloque-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => openReasignar(bloque)}
+                      >
+                        <RefreshCw size={14} />
+                        Reasignar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={bloque.duracionMinutos < 2}
+                        onClick={() => openDividir(bloque)}
+                      >
+                        <Scissors size={14} />
+                        Dividir
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => openEditar(bloque)}
+                      >
+                        <Edit3 size={14} />
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => handleDescartar(bloque)}
+                      >
+                        <Trash2 size={14} />
+                        Descartar
+                      </button>
+                    </div>
+                    {bloque.estado !== 'confirmado' && (
                       <button
                         type="button"
                         className="btn btn-success btn-sm"
@@ -483,81 +732,157 @@ export function BandejaConciliacion({
                         Confirmar
                       </button>
                     )}
-                    {bloque.estado !== 'descartado' && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => openReasignar(bloque)}
-                        >
-                          <RefreshCw size={14} />
-                          Reasignar
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={bloque.duracionMinutos < 2}
-                          onClick={() => openDividir(bloque)}
-                        >
-                          <Scissors size={14} />
-                          Dividir
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => openEditar(bloque)}
-                        >
-                          <Edit3 size={14} />
-                          Editar
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => handleDescartar(bloque)}
-                        >
-                          <Trash2 size={14} />
-                          Descartar
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div className="bloque-meta">
-                  <span>
-                    <strong>Cliente:</strong> {cliente ? cliente.nombre : 'Sin asignar'}
-                  </span>
-                  <span>
-                    <strong>Proceso:</strong> {proceso ? proceso.nombre : 'Sin asignar'}
-                  </span>
-                  {bloque.appOrigen && (
-                    <span>
-                      <strong>App:</strong> {bloque.appOrigen}
-                    </span>
-                  )}
-                </div>
-
-                {bloque.tituloVentana && (
-                  <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    Ventana: <code>{bloque.tituloVentana}</code>
-                  </div>
-                )}
-
-                {bloque.notas && (
-                  <div style={{ fontSize: '0.85rem' }}>
-                    <strong>Notas:</strong> {bloque.notas}
-                  </div>
-                )}
-
-                {bloque.motivoUltimoAjuste && (
-                  <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                    <strong>Último motivo:</strong> {bloque.motivoUltimoAjuste}
                   </div>
                 )}
               </article>
             );
           })
         )}
+          </div>
+        </div>
+
+        <aside className="bandeja-aside" aria-label="Panel de control y resumen">
+          <div className="card summary-card">
+            <h3 className="summary-card-title">Balance por estado</h3>
+            {(() => {
+              const r = 36;
+              const circ = 2 * Math.PI * r;
+              const total = Math.max(stats.totalMin, 1);
+              const lenConf = (stats.confirmadosMin / total) * circ;
+              const lenPend = (stats.pendientesMin / total) * circ;
+              const lenSin = (stats.sinClasificarMin / total) * circ;
+              return (
+                <div className="donut-widget">
+                  <svg width="96" height="96" viewBox="0 0 96 96" className="donut-svg" aria-hidden="true">
+                    <circle
+                      cx="48"
+                      cy="48"
+                      r={r}
+                      fill="none"
+                      stroke="var(--surface-hover)"
+                      strokeWidth="10"
+                    />
+                    {stats.confirmadosMin > 0 && (
+                      <circle
+                        cx="48"
+                        cy="48"
+                        r={r}
+                        fill="none"
+                        stroke="var(--success)"
+                        strokeWidth="10"
+                        strokeDasharray={`${lenConf} ${circ - lenConf}`}
+                        strokeDashoffset={0}
+                        transform="rotate(-90 48 48)"
+                      />
+                    )}
+                    {stats.pendientesMin > 0 && (
+                      <circle
+                        cx="48"
+                        cy="48"
+                        r={r}
+                        fill="none"
+                        stroke="#3b82f6"
+                        strokeWidth="10"
+                        strokeDasharray={`${lenPend} ${circ - lenPend}`}
+                        strokeDashoffset={-lenConf}
+                        transform="rotate(-90 48 48)"
+                      />
+                    )}
+                    {stats.sinClasificarMin > 0 && (
+                      <circle
+                        cx="48"
+                        cy="48"
+                        r={r}
+                        fill="none"
+                        stroke="var(--warning)"
+                        strokeWidth="10"
+                        strokeDasharray={`${lenSin} ${circ - lenSin}`}
+                        strokeDashoffset={-(lenConf + lenPend)}
+                        transform="rotate(-90 48 48)"
+                      />
+                    )}
+                    <text x="48" y="46" textAnchor="middle" fontSize="13" fontWeight="700" fill="var(--text)">
+                      {stats.pctConfirmado}%
+                    </text>
+                    <text x="48" y="60" textAnchor="middle" fontSize="9" fontWeight="600" fill="var(--text-subtle)">
+                      OK
+                    </text>
+                  </svg>
+                  <div className="donut-legend">
+                    <div className="donut-legend-row">
+                      <span className="donut-dot" style={{ background: 'var(--success)' }} />
+                      <span>Confirmado</span>
+                      <strong>{formatDuracion(stats.confirmadosMin)}</strong>
+                    </div>
+                    <div className="donut-legend-row">
+                      <span className="donut-dot" style={{ background: '#3b82f6' }} />
+                      <span>Pendiente</span>
+                      <strong>{formatDuracion(stats.pendientesMin)}</strong>
+                    </div>
+                    <div className="donut-legend-row">
+                      <span className="donut-dot" style={{ background: 'var(--warning)' }} />
+                      <span>Sin clasificar</span>
+                      <strong>{formatDuracion(stats.sinClasificarMin)}</strong>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          <CronometroEnVivo
+            clientes={clientes}
+            procesos={procesos}
+            onRegistrarTiempo={async ({ clienteId, procesoId, duracionMinutos, horaInicio }) => {
+              setErrorMsg(null);
+              await service.crearBloqueManual({
+                fecha,
+                horaInicio,
+                duracionMinutos,
+                clienteId,
+                procesoId,
+                notas: 'Registrado desde cronómetro en vivo',
+              });
+              playSound('confirm');
+              setInfoMsg(`Tiempo registrado desde cronómetro (${formatDuracion(duracionMinutos)}).`);
+              await loadData();
+            }}
+          />
+
+          <div className="card summary-card">
+            <h3 className="summary-card-title">Distribución por cliente</h3>
+            {resumenClientes.length === 0 ? (
+              <p className="summary-empty">Sin horas registradas aún.</p>
+            ) : (
+              <div className="summary-list">
+                {resumenClientes.map((item) => {
+                  const pct =
+                    stats.totalMin > 0
+                      ? Math.round((item.minutos / stats.totalMin) * 100)
+                      : 0;
+                  return (
+                    <div key={item.id} className="summary-row">
+                      <div className="summary-row-head">
+                        <span className="summary-client-name">{item.nombre}</span>
+                        <span className="summary-client-time">
+                          {formatDuracion(item.minutos)} · {pct}%
+                        </span>
+                      </div>
+                      <div className="summary-bar-track" aria-hidden="true">
+                        <div
+                          className={`summary-bar-fill ${
+                            item.id === '__sin_cliente__' ? 'is-unassigned' : ''
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
       </div>
 
       {/* Modal Reasignar */}

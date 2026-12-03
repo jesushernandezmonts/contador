@@ -110,9 +110,9 @@ export function AdminPanel({ service }: AdminPanelProps) {
     <section aria-label="Administración: Catálogo de Procesos y Configuración de Idle">
       <div className="panel-header">
         <div>
-          <h2>Admin — Catálogo de procesos y config de idle</h2>
+          <h2>Admin — Catálogo de procesos y reglas de pausa</h2>
           <p className="panel-subtitle">
-            Administra los procesos contables disponibles y las reglas de detección de inactividad.
+            Administra los tipos de trabajo contable disponibles y qué hace el sistema cuando detecta una pausa.
           </p>
         </div>
       </div>
@@ -199,13 +199,28 @@ export function AdminPanel({ service }: AdminPanelProps) {
                   <td>
                     <code>{p.codigo}</code>
                   </td>
-                  <td>{p.nombre}</td>
-                  <td>{p.categoria}</td>
-                  <td>{p.facturable ? 'Sí' : 'No'}</td>
+                  <td>
+                    <span className="process-name-cell">
+                      <span
+                        className="process-color-dot"
+                        style={{ backgroundColor: p.color }}
+                        aria-hidden="true"
+                      />
+                      {p.nombre}
+                    </span>
+                  </td>
+                  <td>
+                    <span className="cat-badge">{p.categoria}</span>
+                  </td>
+                  <td>
+                    <span className={`bill-badge ${p.facturable ? 'is-billable' : ''}`}>
+                      {p.facturable ? 'Sí' : 'No'}
+                    </span>
+                  </td>
                   <td>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className={`btn btn-sm ${p.activo ? 'btn-status-active' : 'btn-status-inactive'}`}
                       onClick={() => handleToggleProceso(p.id)}
                     >
                       {p.activo ? 'Activo' : 'Inactivo'}
@@ -239,6 +254,9 @@ export function AdminPanel({ service }: AdminPanelProps) {
 
               <div className="form-group">
                 <label htmlFor="idle-umbral">Umbral de inactividad (minutos)</label>
+                <span className="field-help">
+                  Minutos sin mover el ratón o teclado antes de registrar una pausa.
+                </span>
                 <input
                   id="idle-umbral"
                   type="number"
@@ -323,6 +341,9 @@ export function AdminPanel({ service }: AdminPanelProps) {
 
               <div className="form-group">
                 <label htmlFor="idle-app-excluida">Apps excluidas de idle</label>
+                <span className="field-help">
+                  Programas donde no usas teclado/ratón pero sigues trabajando (ej. videollamadas).
+                </span>
                 <div className="inline-add">
                   <input
                     id="idle-app-excluida"

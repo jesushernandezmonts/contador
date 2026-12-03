@@ -1,0 +1,328 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FolderPlus, Plus, Save, Tag } from 'lucide-react';
+import type { Cliente, IConciliacionService } from '../../models';
+
+export interface ClientesPanelProps {
+  service: IConciliacionService;
+}
+
+export function ClientesPanel({ service }: ClientesPanelProps) {
+  const [clientes, setClientes] = useState<Cliente[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [busqueda, setBusqueda] = useState('');
+  const [nuevoPath, setNuevoPath] = useState('');
+  const [nuevoAlias, setNuevoAlias] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  // Nuevo cliente modal/inline
+  const [creando, setCreando] = useState(false);
+  const [nombreNuevo, setNombreNuevo] = useState('');
+  const [rfcNuevo, setRfcNuevo] = useState('');
+
+  const loadClientes = useCallback(async () => {
+    const list = await service.getClientes();
+    setClientes(list);
+    if (!selectedId && list.length > 0) {
+      setSelectedId(list[0].id);
+    }
+  }, [service, selectedId]);
+
+  useEffect(() => {
+    void loadClientes();
+  }, [loadClientes]);
+
+  const filtrados = useMemo(() => {
+    const q = busqueda.trim().toLowerCase();
+    if (!q) return clientes;
+    return clientes.filter(
+      (c) =>
+        c.nombre.toLowerCase().includes(q) ||
+        c.rfc.toLowerCase().includes(q) ||
+        c.aliases.some((a) => a.toLowerCase().includes(q)),
+    );
+  }, [clientes, busqueda]);
+
+  const seleccionado = useMemo(
+    () => clientes.find((c) => c.id === selectedId) ?? null,
+    [clientes, selectedId],
+  );
+
+  const handleAddPath = async () => {
+    if (!seleccionado) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const trimmed = nuevoPath.trim();
+    if (!trimmed) {
+      setErrorMsg('Ingresa una ruta de carpeta válida.');
+      return;
+    }
+    if (seleccionado.folderPaths.some((p) => p.toLowerCase() === trimmed.toLowerCase())) {
+      setErrorMsg('Esa ruta ya está registrada para este cliente.');
+      return;
+    }
+    const updated = await service.actualizarRutasYAliasesCliente(
+      seleccionado.id,
+      [...seleccionado.folderPaths, trimmed],
+      seleccionado.aliases,
+    );
+    setClientes((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    setNuevoPath('');
+    setInfoMsg('Ruta agregada.');
+  };
+
+  const handleRemovePath = async (pathToRemove: string) => {
+    if (!seleccionado) return;
+    const updated = await service.actualizarRutasYAliasesCliente(
+      seleccionado.id,
+      seleccionado.folderPaths.filter((p) => p !== pathToRemove),
+      seleccionado.aliases,
+    );
+    setClientes((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+  };
+
+  const handleAddAlias = async () => {
+    if (!seleccionado) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const trimmed = nuevoAlias.trim();
+    if (!trimmed) {
+      setErrorMsg('Ingresa un alias válido.');
+      return;
+    }
+    if (seleccionado.aliases.some((a) => a.toLowerCase() === trimmed.toLowerCase())) {
+      setErrorMsg('Ese alias ya existe para este cliente.');
+      return;
+    }
+    const updated = await service.actualizarRutasYAliasesCliente(
+      seleccionado.id,
+      seleccionado.folderPaths,
+      [...seleccionado.aliases, trimmed],
+    );
+    setClientes((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    setNuevoAlias('');
+    setInfoMsg('Alias agregado.');
+  };
+
+  const handleRemoveAlias = async (aliasToRemove: string) => {
+    if (!seleccionado) return;
+    const updated = await service.actualizarRutasYAliasesCliente(
+      seleccionado.id,
+      seleccionado.folderPaths,
+      seleccionado.aliases.filter((a) => a !== aliasToRemove),
+    );
+    setClientes((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+  };
+
+  const handleCrearCliente = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    try {
+      const created = await service.guardarCliente({
+        nombre: nombreNuevo,
+        rfc: rfcNuevo,
+        activo: true,
+        folderPaths: [],
+        aliases: [],
+      });
+      setClientes((prev) => [...prev, created]);
+      setSelectedId(created.id);
+      setNombreNuevo('');
+      setRfcNuevo('');
+      setCreando(false);
+      setInfoMsg(`Cliente "${created.nombre}" creado.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error al crear cliente.');
+    }
+  };
+
+  return (
+    <section aria-label="Clientes: Rutas y Aliases">
+      <div className="panel-header">
+        <div>
+          <h2>Clientes — folderPaths y aliases</h2>
+          <p className="panel-subtitle">
+            Configura las rutas de carpetas y alias de ventanas para la autoclasificación.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => setCreando((v) => !v)}
+        >
+          <Plus size={16} />
+          Nuevo cliente
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="alert-error" role="alert">
+          {errorMsg}
+        </div>
+      )}
+      {infoMsg && (
+        <div className="alert-info" role="status">
+          {infoMsg}
+        </div>
+      )}
+
+      {creando && (
+        <form className="card" style={{ marginBottom: '1rem' }} onSubmit={handleCrearCliente}>
+          <h3 style={{ marginTop: 0 }}>Registrar cliente</h3>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.75rem' }}>
+            <div className="form-group">
+              <label htmlFor="nuevo-cliente-nombre">Razón social / Nombre</label>
+              <input
+                id="nuevo-cliente-nombre"
+                className="form-control"
+                value={nombreNuevo}
+                onChange={(e) => setNombreNuevo(e.target.value)}
+                placeholder="Ej. Constructora Delta S.A."
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor="nuevo-cliente-rfc">RFC</label>
+              <input
+                id="nuevo-cliente-rfc"
+                className="form-control"
+                value={rfcNuevo}
+                onChange={(e) => setRfcNuevo(e.target.value)}
+                placeholder="CDE200101ABC"
+              />
+            </div>
+          </div>
+          <div className="form-actions">
+            <button type="button" className="btn" onClick={() => setCreando(false)}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn btn-primary">
+              <Save size={15} />
+              Guardar cliente
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="split-layout">
+        <div className="card">
+          <div className="form-group">
+            <label htmlFor="buscar-cliente">Buscar cliente</label>
+            <input
+              id="buscar-cliente"
+              className="form-control"
+              placeholder="Nombre, RFC o alias..."
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+            />
+          </div>
+          {filtrados.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`list-item ${c.id === selectedId ? 'active' : ''}`}
+              onClick={() => setSelectedId(c.id)}
+            >
+              <div style={{ fontWeight: 600 }}>{c.nombre}</div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                RFC: {c.rfc} · {c.folderPaths.length} rutas · {c.aliases.length} aliases
+              </div>
+            </button>
+          ))}
+        </div>
+
+        <div className="card">
+          {!seleccionado ? (
+            <p>Selecciona un cliente para editar sus rutas y aliases.</p>
+          ) : (
+            <div>
+              <h3 style={{ marginTop: 0 }}>{seleccionado.nombre}</h3>
+              <p className="panel-subtitle" style={{ marginBottom: '1rem' }}>
+                RFC: <strong>{seleccionado.rfc}</strong>
+              </p>
+
+              <div className="form-group">
+                <label htmlFor="input-folder-path">
+                  <FolderPlus size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                  folderPaths (carpetas monitoreadas)
+                </label>
+                <div className="inline-add">
+                  <input
+                    id="input-folder-path"
+                    className="form-control"
+                    placeholder="Ej. C:\Despacho\Clientes\GrupoAlfa\2026"
+                    value={nuevoPath}
+                    onChange={(e) => setNuevoPath(e.target.value)}
+                  />
+                  <button type="button" className="btn btn-primary" onClick={handleAddPath}>
+                    Agregar ruta
+                  </button>
+                </div>
+                <div className="chip-list">
+                  {seleccionado.folderPaths.length === 0 ? (
+                    <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                      Sin rutas registradas.
+                    </span>
+                  ) : (
+                    seleccionado.folderPaths.map((path) => (
+                      <span key={path} className="chip">
+                        <code>{path}</code>
+                        <button
+                          type="button"
+                          aria-label={`Eliminar ruta ${path}`}
+                          onClick={() => handleRemovePath(path)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '1rem 0' }} />
+
+              <div className="form-group">
+                <label htmlFor="input-alias">
+                  <Tag size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                  aliases (palabras clave en ventanas / archivos)
+                </label>
+                <div className="inline-add">
+                  <input
+                    id="input-alias"
+                    className="form-control"
+                    placeholder="Ej. Grupo Alfa, GIA Alfa"
+                    value={nuevoAlias}
+                    onChange={(e) => setNuevoAlias(e.target.value)}
+                  />
+                  <button type="button" className="btn btn-primary" onClick={handleAddAlias}>
+                    Agregar alias
+                  </button>
+                </div>
+                <div className="chip-list">
+                  {seleccionado.aliases.length === 0 ? (
+                    <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                      Sin aliases registrados.
+                    </span>
+                  ) : (
+                    seleccionado.aliases.map((alias) => (
+                      <span key={alias} className="chip">
+                        {alias}
+                        <button
+                          type="button"
+                          aria-label={`Eliminar alias ${alias}`}
+                          onClick={() => handleRemoveAlias(alias)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

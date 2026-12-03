@@ -132,3 +132,115 @@ describe('Prueba 2 - Casos clave del spec', () => {
     expect(impuestosBlock?.clientId).toBe('bs_ecologico');
   });
 });
+
+
+describe('Casos borde de prioridad (Niveles 1-4) y Etapa 2', () => {
+  it('Nivel 1 (ruta de carpeta) gana sobre Nivel 3 (alias en título)', () => {
+    const engine = new ClassificationEngine(catalogs);
+    const events = [
+      createEvent('user1', 0, {
+        filePath: 'Z:\\Clientes\\BS_ECOLOGICO\\2026\\acme_corp_revision.xlsx',
+        windowTitle: 'acme corp revision - Excel',
+      }),
+    ];
+    const blocks = engine.execute(events);
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].clientId).toBe('bs_ecologico');
+    expect(blocks[0].classificationMethod).toBe('folder_path');
+  });
+
+  it('Nivel 2 (encabezado Aspel/Portal) gana sobre Nivel 3 (alias en título)', () => {
+    const engine = new ClassificationEngine(catalogs);
+    const events = [
+      createEvent('user1', 0, {
+        processName: 'NOI.exe',
+        windowTitle: 'Aspel NOI - ACME1 (referencia beta sa)',
+        filePath: null,
+      }),
+    ];
+    const blocks = engine.execute(events);
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].clientId).toBe('acme');
+    expect(blocks[0].classificationMethod).toBe('system_header');
+    expect(blocks[0].processId).toBe('nominas');
+  });
+
+  it('Nivel 4 (herencia temporal) aplica dentro de 1-5 min y NO hereda si supera el límite', () => {
+    const engine = new ClassificationEngine(catalogs);
+    const events = [
+      createEvent('user1', 0, {
+        filePath: 'Z:\\Clientes\\BETA\\balanza.xlsx',
+        windowTitle: 'balanza.xlsx - Excel',
+      }),
+      createEvent('user1', 4, {
+        processName: 'WhatsApp.exe',
+        windowTitle: 'WhatsApp Web',
+        filePath: null,
+      }),
+      createEvent('user1', 12, {
+        processName: 'OUTLOOK.EXE',
+        windowTitle: 'Bandeja de entrada - Outlook',
+        filePath: null,
+      }),
+    ];
+    const blocks = engine.execute(events);
+
+    const whatsappBlock = blocks.find((b) => b.toolsUsed.includes('WhatsApp.exe'));
+    const outlookBlock = blocks.find((b) => b.toolsUsed.includes('OUTLOOK.EXE'));
+
+    expect(whatsappBlock?.clientId).toBe('beta');
+    expect(whatsappBlock?.classificationMethod).toBe('temporal_inheritance');
+    expect(outlookBlock?.clientId).toBeNull();
+    expect(outlookBlock?.classificationMethod).toBe('unclassified');
+  });
+
+  it('Desambigua herramientas compartidas (Excel / SAT) por palabras clave del proceso', () => {
+    const engine = new ClassificationEngine(catalogs);
+    const events = [
+      createEvent('user1', 0, {
+        processName: 'EXCEL.EXE',
+        filePath: 'Z:\\Clientes\\ACME\\balanza_nov.xlsx',
+        windowTitle: 'balanza_nov.xlsx - Excel',
+      }),
+      createEvent('user1', 10, {
+        processName: 'chrome.exe',
+        browserUrl: 'https://portalsat.sat.gob.mx/declaracion',
+        windowTitle: 'SAT Declaración Provisional - acme corp',
+        filePath: null,
+      }),
+    ];
+    const blocks = engine.execute(events);
+
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].processId).toBe('contabilidad');
+    expect(blocks[1].processId).toBe('determinacion_impuestos');
+  });
+
+  it('Etapa 2: learnedRules clasifica un archivo/título ambiguo antes de caer a Sin clasificar', () => {
+    const engine = new ClassificationEngine({
+      ...catalogs,
+      learnedRules: [
+        {
+          pattern: 'archivo_ambiguo_sin_nombre.pdf',
+          clientId: 'beta',
+          processId: 'determinacion_impuestos',
+        },
+      ],
+    });
+
+    const blocks = engine.execute([
+      createEvent('user1', 0, {
+        processName: 'Acrobat.exe',
+        windowTitle: 'archivo_ambiguo_sin_nombre.pdf - Adobe Acrobat',
+        filePath: null,
+      }),
+    ]);
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].clientId).toBe('beta');
+    expect(blocks[0].processId).toBe('determinacion_impuestos');
+    expect(blocks[0].classificationMethod).toBe('manual');
+  });
+});

@@ -17,8 +17,15 @@ public sealed class SnakeCaseEnumConverter : JsonConverterFactory
 
     public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
     {
-        var converterType = typeof(SnakeCaseEnumJsonConverter<>).MakeGenericType(typeToConvert);
-        return (JsonConverter)Activator.CreateInstance(converterType)!;
+        if (typeToConvert == typeof(RdpSessionState)) return new SnakeCaseEnumJsonConverter<RdpSessionState>();
+        if (typeToConvert == typeof(ActivityEventType)) return new SnakeCaseEnumJsonConverter<ActivityEventType>();
+        if (typeToConvert == typeof(ClassificationMethod)) return new SnakeCaseEnumJsonConverter<ClassificationMethod>();
+        if (typeToConvert == typeof(DailyBlockOrigin)) return new SnakeCaseEnumJsonConverter<DailyBlockOrigin>();
+        if (typeToConvert == typeof(DailyBlockStatus)) return new SnakeCaseEnumJsonConverter<DailyBlockStatus>();
+        if (typeToConvert == typeof(IdleResolutionAction)) return new SnakeCaseEnumJsonConverter<IdleResolutionAction>();
+        if (typeToConvert == typeof(UserRole)) return new SnakeCaseEnumJsonConverter<UserRole>();
+        if (typeToConvert == typeof(DailyBlockReconcileAction)) return new SnakeCaseEnumJsonConverter<DailyBlockReconcileAction>();
+        throw new NotSupportedException($"Enum type {typeToConvert} is not registered in the NativeAOT-safe converter.");
     }
 
     private sealed class SnakeCaseEnumJsonConverter<TEnum> : JsonConverter<TEnum>
@@ -421,7 +428,8 @@ public sealed record EventBatchIngestRequest(
     [property: JsonPropertyName("userId")] string UserId,
     [property: JsonPropertyName("machineName")] string MachineName,
     [property: JsonPropertyName("rdpSessionId")] string RdpSessionId,
-    [property: JsonPropertyName("events")] IReadOnlyList<ActivityEvent> Events
+    [property: JsonPropertyName("events")] IReadOnlyList<ActivityEvent> Events,
+    [property: JsonPropertyName("batchId")] string? BatchId = null
 );
 
 public sealed record EventBatchIngestResponse(

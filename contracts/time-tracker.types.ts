@@ -269,6 +269,7 @@ export interface IdleResolutionPayload {
  * Batch payload uploaded from the C# RDP Agent RAM buffer / encrypted outbox.
  */
 export interface EventBatchIngestRequest {
+  batchId?: string;
   userId: string;
   machineName: string;
   rdpSessionId: string;

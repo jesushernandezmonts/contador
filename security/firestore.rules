@@ -1,8 +1,83 @@
 rules_version = '2';
-
-// Baseline fail-closed rules stub until security rules and unit tests are implemented.
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserRole() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : null;
+    }
+
+    function hasRole(role) {
+      return getUserRole() == role;
+    }
+
+    function isAdminOrSupervisor() {
+      return hasRole('ADMIN') || hasRole('SUPERVISOR');
+    }
+
+    function isValidOwnerCreate() {
+      return isSignedIn()
+        && request.resource.data.userId is string
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    function isValidOwnerUpdate() {
+      return isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId;
+    }
+
+    // Perfil del colaborador: solo el propio usuario
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdminOrSupervisor());
+      allow create: if isSignedIn() && request.auth.uid == userId;
+      allow update: if isSignedIn() && (request.auth.uid == userId || isAdminOrSupervisor());
+      allow delete: if isAdminOrSupervisor();
+    }
+
+    // Catálogo de clientes, rutas y procesos: lectura autenticada; escritura solo Admin
+    match /processCatalog/{docId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdminOrSupervisor();
+    }
+
+    // Eventos/actividades del agente
+    match /activities/{docId} {
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+      allow create: if isValidOwnerCreate();
+      allow update: if isValidOwnerUpdate();
+      allow delete: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+    }
+
+    // Sugerencias de conciliación diaria
+    match /timeSuggestions/{docId} {
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+      allow create: if isValidOwnerCreate();
+      allow update: if isValidOwnerUpdate();
+      allow delete: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+    }
+
+    // Entradas confirmadas / flujo LEA_MEMORY
+    match /timeEntries/{docId} {
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+      allow create: if isValidOwnerCreate()
+        && request.resource.data.sourceFlow == 'LEA_MEMORY';
+      allow update: if isValidOwnerUpdate() || isAdminOrSupervisor();
+      allow delete: if isAdminOrSupervisor();
+    }
+
+    // Baseline fail-closed por defecto
     match /{document=**} {
       allow read, write: if false;
     }

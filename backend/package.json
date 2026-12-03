@@ -1,0 +1,25 @@
+{
+  "name": "time-tracker-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Firebase Cloud Functions v2 backend for the Accounting Time Tracker module.",
+  "main": "lib/backend/src/index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "test:emulator": "npm run build && node -e \"require('child_process').execSync('npx firebase emulators:exec --project demo-timetracker --only auth,firestore,functions \\\"npm --prefix backend test\\\"', { cwd: require('path').resolve(__dirname, '..'), stdio: 'inherit' })\""
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.3.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "firebase-tools": "^13.29.1",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

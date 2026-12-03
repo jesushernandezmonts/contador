@@ -1,7 +1,7 @@
-import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
+import { HttpsError, onCall, onRequest, type CallableRequest } from 'firebase-functions/v2/https';
 import type { EventBatchIngestRequest } from '../../contracts/time-tracker.types';
-import { adminDb } from './config/firebase';
-import { DomainError } from './errors/DomainError';
+import { adminAuth, adminDb } from './config/firebase';
+import { DomainError, type DomainErrorCode } from './errors/DomainError';
 import { getAgentConfig } from './services/agentConfigService';
 import { ingestActivityBatch } from './services/ingestService';
 import {
@@ -83,6 +83,56 @@ export const discardBlockFn = withAuthenticatedCall((uid, data: DiscardBlockInpu
 export const createManualBlockFn = withAuthenticatedCall(
   (uid, data: CreateManualBlockInput) => createManualBlock(adminDb, uid, data),
 );
+
+const DOMAIN_ERROR_HTTP_STATUS: Record<DomainErrorCode, number> = {
+  'invalid-argument': 400,
+  unauthenticated: 401,
+  'permission-denied': 403,
+  'not-found': 404,
+  'failed-precondition': 412,
+};
+
+/**
+ * Direct HTTP endpoint compatible with the C# RDP Agent (`ProTime.LocalAgent`)
+ * which sends EventBatchIngestRequest directly with `Authorization: Bearer <idToken>`.
+ */
+export const ingestActivityEvents = onRequest(async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed. Use POST.' });
+    return;
+  }
+
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ error: 'Missing Bearer token.' });
+    return;
+  }
+
+  let uid: string;
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    uid = decoded.uid;
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+    return;
+  }
+
+  try {
+    const result = await ingestActivityBatch(
+      adminDb,
+      uid,
+      req.body as EventBatchIngestRequest,
+    );
+    res.status(200).json(result);
+  } catch (error) {
+    if (error instanceof DomainError) {
+      res.status(DOMAIN_ERROR_HTTP_STATUS[error.code] ?? 400).json({ error: error.message });
+      return;
+    }
+    res.status(500).json({ error: 'Unexpected backend error.' });
+  }
+});
 
 // Export clean names matching specification endpoints as well.
 export {

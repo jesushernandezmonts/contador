@@ -403,4 +403,53 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
     expect(configRes.result?.clients).toHaveLength(1);
     expect(configRes.result?.clients[0].folderPaths).toEqual(['Z:\\Clientes\\Mock']);
   });
+
+  it('Integration (Angy C# Agent): direct HTTP POST to ingestActivityEvents without batchId or {data} wrapper succeeds', async () => {
+    const agentPayload: EventBatchIngestRequest = {
+      userId: userSession.uid,
+      machineName: 'WIN-RDP-SRV01',
+      rdpSessionId: 'WIN-RDP-SRV01:4',
+      events: [
+        {
+          eventId: 'c3f1a2b4c5d6e7f80910111213141516',
+          userId: userSession.uid,
+          rdpSessionId: 'WIN-RDP-SRV01:4',
+          machineName: 'WIN-RDP-SRV01',
+          rdpSessionState: 'active',
+          eventType: 'activity_sample',
+          capturedAtUtc: '2026-12-03T18:30:00.000Z',
+          durationSeconds: 60,
+          processName: 'NOI.exe',
+          windowTitle: 'Empresa 01 - Comercializadora Alfa Demo',
+          filePath: null,
+          browserUrl: null,
+          browserTabTitle: null,
+          idleSeconds: 0,
+          isIdle: false,
+        },
+      ],
+    };
+
+    const httpRes = await fetch(`${FUNCTIONS_EMULATOR_URL}/ingestActivityEvents`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userSession.idToken}`,
+      },
+      body: JSON.stringify(agentPayload),
+    });
+
+    expect(httpRes.status).toBe(200);
+    const body = (await httpRes.json()) as {
+      acceptedEventIds: string[];
+      rejectedEventIds: string[];
+      updatedBlockIds: string[];
+    };
+    expect(body.acceptedEventIds).toEqual(['c3f1a2b4c5d6e7f80910111213141516']);
+    expect(body.rejectedEventIds).toEqual([]);
+    expect(body.updatedBlockIds).toHaveLength(1);
+
+    const eventsSnap = await db.collection('activityEvents').get();
+    expect(eventsSnap.size).toBe(1);
+  });
 });

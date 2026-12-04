@@ -23,6 +23,7 @@ import type {
   EditarBloqueInput,
   EstadoBloque,
   EventoRetorno,
+  HistorialTimeEntry,
   IConciliacionService,
   IdleConfig,
   MeetingSession,
@@ -395,6 +396,15 @@ class EmulatorConciliacionService implements IConciliacionService {
     );
     const result = await fn({ sessionId });
     return mapDailyBlockToBloque(result.data);
+  }
+
+  async getTimeEntries(): Promise<HistorialTimeEntry[]> {
+    const uid = requireUid();
+    const q = query(collection(db, 'timeEntries'), where('userId', '==', uid));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<HistorialTimeEntry, 'id'>) }))
+      .sort((a, b) => (b.startTime ?? '').localeCompare(a.startTime ?? ''));
   }
 }
 

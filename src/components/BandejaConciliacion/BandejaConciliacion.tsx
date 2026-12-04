@@ -56,6 +56,7 @@ export interface BandejaConciliacionProps {
   fecha?: string;
   refreshTrigger?: number;
   searchQuery?: string;
+  autoStartTimer?: boolean;
 }
 
 type ModalState =
@@ -78,6 +79,7 @@ export function BandejaConciliacion({
   fecha = import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true' ? fechaLocalDeNegocio() : FECHA_DEMO,
   refreshTrigger = 0,
   searchQuery = '',
+  autoStartTimer = false,
 }: BandejaConciliacionProps) {
   const [bloques, setBloques] = useState<BloqueTiempo[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -954,6 +956,7 @@ export function BandejaConciliacion({
           <CronometroEnVivo
             clientes={clientes}
             procesos={procesos}
+            autoStart={autoStartTimer}
             onRegistrarTiempo={async ({ clienteId, procesoId, duracionMinutos, horaInicio }) => {
               setErrorMsg(null);
               await service.crearBloqueManual({

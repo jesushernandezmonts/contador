@@ -6,6 +6,8 @@ import type {
   EditarBloqueInput,
   EventoRetorno,
   IConciliacionService,
+  MeetingSession,
+  StartMeetingInput,
   IdleConfig,
   Proceso,
   ReasignarBloqueInput,
@@ -205,6 +207,18 @@ export class MockConciliacionService implements IConciliacionService {
   private nextId(prefix: string): string {
     this.seq += 1;
     return `${prefix}-${this.seq}`;
+  }
+
+  async getActiveMeeting() {
+    return null;
+  }
+
+  async startMeeting(_input: StartMeetingInput): Promise<MeetingSession> {
+    throw new Error('Las reuniones en vivo no están disponibles en modo mock.');
+  }
+
+  async finishMeeting(_sessionId: string): Promise<BloqueTiempo> {
+    throw new Error('No hay reunión activa en modo mock.');
   }
 
   async getBloques(fecha?: string): Promise<BloqueTiempo[]> {

@@ -18,12 +18,16 @@ export const activitiesService = {
       orderBy('createdAt', 'desc')
     )
 
-    return onSnapshot(q, (snapshot) => {
-      const items: ActivityItem[] = []
-      snapshot.forEach((doc) => {
-        items.push({ id: doc.id, ...doc.data() } as ActivityItem)
-      })
-      callback(items)
-    })
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const items: ActivityItem[] = []
+        snapshot.forEach((doc) => {
+          items.push({ id: doc.id, ...doc.data() } as ActivityItem)
+        })
+        callback(items)
+      },
+      (err) => console.warn('[activities]', err.message),
+    )
   }
 }

@@ -95,26 +95,26 @@ export function PopupRetorno({
       <form className="modal-card" onSubmit={handleSubmit}>
         <div className="idle-visual-banner">
           <svg width="56" height="56" viewBox="0 0 56 56" className="idle-ring-svg" aria-hidden="true">
-            <circle cx="28" cy="28" r="22" fill="none" stroke="#dbeafe" strokeWidth="5" />
+            <circle cx="28" cy="28" r="22" fill="none" stroke="#e5dccf" strokeWidth="5" />
             <circle
               cx="28"
               cy="28"
               r="22"
               fill="none"
-              stroke="#2563eb"
+              stroke="#6e7f49"
               strokeWidth="5"
               strokeLinecap="round"
               strokeDasharray="138"
               strokeDashoffset="34"
               transform="rotate(-90 28 28)"
             />
-            <text x="28" y="32" textAnchor="middle" fontSize="11" fontWeight="700" fill="#1e3a8a">
+            <text x="28" y="32" textAnchor="middle" fontSize="11" fontWeight="700" fill="#3c4a3e">
               {evento.duracionMinutos}m
             </text>
           </svg>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <Clock size={18} color="#2563eb" />
+              <Clock size={18} color="#3c4a3e" />
               <h3 style={{ margin: 0 }}>¡Bienvenido de vuelta!</h3>
             </div>
             <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem', color: 'var(--text-muted)' }}>

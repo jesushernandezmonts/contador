@@ -6,7 +6,9 @@ import { connectFunctionsEmulator, getFunctions } from 'firebase/functions'
 
 // Los valores se toman de variables de entorno (.env).
 const useEmulators =
-  import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true'
+  !import.meta.env.PROD &&
+  (import.meta.env.VITE_USE_EMULATORS === 'true' ||
+    import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true')
 const emulatorProjectId = 'demo-contability-test'
 
 export const firebaseConfig = {

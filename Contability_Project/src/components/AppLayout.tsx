@@ -29,10 +29,8 @@ const nav = (
   { label: 'Tareas', to: `${base}/tasks` },
   { label: 'Tablero Kanban', to: `${base}/kanban` },
   { label: 'Registro de tiempos', to: `${base}/time-tracker` },
-  { label: 'Time Tracker V2', to: `${base}/time-tracker-v2` },
+  { label: 'Time Tracker', to: `${base}/time-tracker-v2` },
   { label: 'Historial de actividades', to: `${base}/activities` },
-  { label: 'Sugerencias de horas', to: `${base}/suggestions` },
-  { label: 'Mi captura', to: `${base}/capture` },
   ...(withClients
     ? [
         { label: 'Clientes', to: `${base}/clients` },

@@ -19,10 +19,19 @@ internal static class Program
         try
         {
             var config = await AgentConfig.LoadWithRemoteAsync();
+            FirebaseAuthSession? authSession = null;
+            if (!string.IsNullOrWhiteSpace(config.FirebaseApiKey)
+                && !string.IsNullOrWhiteSpace(config.Email)
+                && !string.IsNullOrWhiteSpace(config.Password))
+            {
+                authSession = await FirebaseAuthSession.SignInAsync(config.FirebaseApiKey, config.Email, config.Password);
+                config = config with { UserId = authSession.LocalId, FirebaseAuthToken = authSession.CurrentIdToken };
+                Console.WriteLine($"Sesión Firebase Auth iniciada para {config.Email} (uid: {config.UserId}).");
+            }
             var key = DatabaseKey.LoadOrCreate(config.DatabasePath + ".key");
             await using var store = new OutboxStore(config.DatabasePath, key);
             CryptographicOperations.ZeroMemory(key);
-            var uploader = new Uploader(store, config);
+            var uploader = new Uploader(store, config, authSession);
             IActivityCapture capture = OperatingSystem.IsWindows()
                 ? new ActivityCapture(store, uploader, config, new BrowserUrlReader(config.BrowserUrlReaderPath))
                 : new MacActivityCapture(store, uploader, config);
@@ -39,7 +48,7 @@ internal static class Program
     }
 }
 
-internal sealed record AgentConfig(string UserId, string SyncUrl, string? FirebaseAuthToken, int IdleThresholdSeconds, int SamplingIntervalSeconds, string DatabasePath, string BrowserUrlReaderPath)
+internal sealed record AgentConfig(string UserId, string SyncUrl, string? FirebaseAuthToken, int IdleThresholdSeconds, int SamplingIntervalSeconds, string DatabasePath, string BrowserUrlReaderPath, string? FirebaseApiKey = null, string? Email = null, string? Password = null)
 {
     public static AgentConfig Load()
     {
@@ -55,7 +64,10 @@ internal sealed record AgentConfig(string UserId, string SyncUrl, string? Fireba
             TrackerLimits.DefaultIdleThresholdSeconds, TrackerLimits.DefaultSamplingIntervalSeconds, Path.Combine(dir, "outbox.sqlite"), Path.Combine(AppContext.BaseDirectory,"UrlReader","ProTime.UrlReader.exe"));
         if (!File.Exists(file)) File.WriteAllText(file, JsonSerializer.Serialize(defaults, AgentJsonContext.Default.AgentConfig));
         var config = JsonSerializer.Deserialize(File.ReadAllText(file), AgentJsonContext.Default.AgentConfig) ?? defaults;
-        if (string.IsNullOrWhiteSpace(config.UserId)) throw new InvalidDataException("Config.UserId es obligatorio.");
+        var hasAuthCreds = !string.IsNullOrWhiteSpace(config.FirebaseApiKey)
+            && !string.IsNullOrWhiteSpace(config.Email)
+            && !string.IsNullOrWhiteSpace(config.Password);
+        if (!hasAuthCreds && string.IsNullOrWhiteSpace(config.UserId)) throw new InvalidDataException("Config.UserId es obligatorio cuando no se configuran firebaseApiKey/email/password.");
         if (config.IdleThresholdSeconds is < TrackerLimits.MinIdleThresholdSeconds or > TrackerLimits.MaxIdleThresholdSeconds) throw new InvalidDataException("IdleThresholdSeconds debe estar entre 180 y 600.");
         if (config.SamplingIntervalSeconds is < 1 or > 60) throw new InvalidDataException("SamplingIntervalSeconds debe estar entre 1 y 60.");
         if (!Uri.TryCreate(config.SyncUrl, UriKind.Absolute, out _)) throw new InvalidDataException("SyncUrl debe ser una URL absoluta.");
@@ -163,7 +175,91 @@ internal sealed class OutboxStore : IAsyncDisposable
     public async ValueTask DisposeAsync() { await _db.DisposeAsync(); _gate.Dispose(); }
 }
 
-internal sealed class Uploader(OutboxStore store, AgentConfig config)
+internal sealed class FirebaseAuthSession
+{
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly string _apiKey;
+    private string _idToken;
+    private string _refreshToken;
+    private DateTimeOffset _refreshAtUtc;
+
+    private FirebaseAuthSession(string apiKey, string idToken, string refreshToken, string localId, int expiresInSeconds)
+    {
+        _apiKey = apiKey;
+        _idToken = idToken;
+        _refreshToken = refreshToken;
+        LocalId = localId;
+        _refreshAtUtc = ComputeRefreshAt(expiresInSeconds);
+    }
+
+    public string LocalId { get; }
+    public string CurrentIdToken => _idToken;
+
+    private static DateTimeOffset ComputeRefreshAt(int expiresInSeconds)
+    {
+        var windowSeconds = Math.Min(3000, Math.Max(60, expiresInSeconds - 600));
+        return DateTimeOffset.UtcNow.AddSeconds(windowSeconds);
+    }
+
+    public static async Task<FirebaseAuthSession> SignInAsync(string apiKey, string email, string password)
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        var url = $"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={Uri.EscapeDataString(apiKey)}";
+        var payload = JsonSerializer.Serialize(new { email, password, returnSecureToken = true });
+        using var res = await http.PostAsync(url, new StringContent(payload, Encoding.UTF8, "application/json"));
+        var body = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Firebase Auth signInWithPassword falló ({(int)res.StatusCode}): {body}");
+        }
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        var idToken = root.GetProperty("idToken").GetString() ?? throw new InvalidOperationException("Falta idToken en respuesta de Firebase Auth.");
+        var refreshToken = root.GetProperty("refreshToken").GetString() ?? throw new InvalidOperationException("Falta refreshToken en respuesta de Firebase Auth.");
+        var localId = root.GetProperty("localId").GetString() ?? throw new InvalidOperationException("Falta localId en respuesta de Firebase Auth.");
+        var expiresIn = root.TryGetProperty("expiresIn", out var expProp) && int.TryParse(expProp.GetString(), out var parsed) ? parsed : 3600;
+        return new FirebaseAuthSession(apiKey, idToken, refreshToken, localId, expiresIn);
+    }
+
+    public async Task<string> GetValidIdTokenAsync(bool forceRefresh = false)
+    {
+        if (!forceRefresh && DateTimeOffset.UtcNow < _refreshAtUtc) return _idToken;
+        await _refreshLock.WaitAsync();
+        try
+        {
+            if (!forceRefresh && DateTimeOffset.UtcNow < _refreshAtUtc) return _idToken;
+            var url = $"https://securetoken.googleapis.com/v1/token?key={Uri.EscapeDataString(_apiKey)}";
+            using var form = new FormUrlEncodedContent([
+                new KeyValuePair<string, string>("grant_type", "refresh_token"),
+                new KeyValuePair<string, string>("refresh_token", _refreshToken)
+            ]);
+            using var res = await _http.PostAsync(url, form);
+            var body = await res.Content.ReadAsStringAsync();
+            if (!res.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Firebase Auth refresh falló ({(int)res.StatusCode}): {body}");
+            }
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            _idToken = root.GetProperty("id_token").GetString() ?? _idToken;
+            if (root.TryGetProperty("refresh_token", out var rtProp) && !string.IsNullOrWhiteSpace(rtProp.GetString()))
+            {
+                _refreshToken = rtProp.GetString()!;
+            }
+            var expiresIn = root.TryGetProperty("expires_in", out var expProp) && int.TryParse(expProp.GetString(), out var parsed) ? parsed : 3600;
+            _refreshAtUtc = ComputeRefreshAt(expiresIn);
+            Console.WriteLine("Token de Firebase Auth renovado automáticamente.");
+            return _idToken;
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+}
+
+internal sealed class Uploader(OutboxStore store, AgentConfig config, FirebaseAuthSession? authSession = null)
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private readonly HttpClient _controlHttp = new() { Timeout = TimeSpan.FromSeconds(3) };
@@ -173,6 +269,10 @@ internal sealed class Uploader(OutboxStore store, AgentConfig config)
     private int? _remotePaused;
     private readonly SemaphoreSlim _controlPoll = new(1, 1);
     private int _failures;
+    private Task<string?> GetBearerTokenAsync(bool forceRefresh = false) =>
+        authSession is not null
+            ? authSession.GetValidIdTokenAsync(forceRefresh).ContinueWith<string?>(t => t.Result, TaskScheduler.Default)
+            : Task.FromResult(config.FirebaseAuthToken);
     public async Task FlushAsync()
     {
         if (Interlocked.Read(ref _retryAfterUtcTicks) > DateTimeOffset.UtcNow.UtcDateTime.Ticks) return;
@@ -180,6 +280,11 @@ internal sealed class Uploader(OutboxStore store, AgentConfig config)
         try
         {
             var events = await store.ReadBatchAsync(); if (events.Count == 0) return;
+            if (config.SyncUrl.Contains("firestore.googleapis.com", StringComparison.OrdinalIgnoreCase))
+            {
+                await FlushToFirestoreRestAsync(events);
+                return;
+            }
             var sessionLabel = OperatingSystem.IsWindows()
                 ? $"{Environment.MachineName}:{Process.GetCurrentProcess().SessionId}"
                 : $"{Environment.MachineName}:macOS-console";
@@ -199,6 +304,160 @@ internal sealed class Uploader(OutboxStore store, AgentConfig config)
         finally { _sync.Release(); }
     }
     private void ScheduleRetry() { var seconds=Math.Min(30,1 << Math.Min(_failures,5)); _failures++; Interlocked.Exchange(ref _retryAfterUtcTicks,DateTimeOffset.UtcNow.AddSeconds(seconds).UtcDateTime.Ticks); }
+
+    private async Task FlushToFirestoreRestAsync(IReadOnlyList<ActivityEvent> events)
+    {
+        var baseDocs = config.SyncUrl.TrimEnd('/');
+        var accepted = new List<string>(events.Count);
+        var activeSamples = new List<ActivityEvent>();
+
+        foreach (var ev in events)
+        {
+            var fields = new Dictionary<string, object>
+            {
+                ["eventId"] = new { stringValue = ev.EventId },
+                ["userId"] = new { stringValue = config.UserId },
+                ["rdpSessionId"] = new { stringValue = ev.RdpSessionId },
+                ["machineName"] = new { stringValue = ev.MachineName },
+                ["rdpSessionState"] = new { stringValue = ev.RdpSessionState.ToString().ToLowerInvariant() },
+                ["eventType"] = new { stringValue = ev.EventType.ToString() },
+                ["capturedAtUtc"] = new { stringValue = ev.CapturedAtUtc.ToString("O") },
+                ["durationSeconds"] = new { integerValue = ev.DurationSeconds.ToString() },
+                ["processName"] = ev.ProcessName is null ? (object)new { nullValue = (string?)null } : new { stringValue = ev.ProcessName },
+                ["windowTitle"] = new { stringValue = ev.WindowTitle },
+                ["filePath"] = ev.FilePath is null ? (object)new { nullValue = (string?)null } : new { stringValue = ev.FilePath },
+                ["browserUrl"] = ev.BrowserUrl is null ? (object)new { nullValue = (string?)null } : new { stringValue = ev.BrowserUrl },
+                ["idleSeconds"] = new { integerValue = ev.IdleSeconds.ToString() },
+                ["isIdle"] = new { booleanValue = ev.IsIdle },
+            };
+
+            var token = await GetBearerTokenAsync();
+            using var req = new HttpRequestMessage(HttpMethod.Patch, $"{baseDocs}/activityEvents/{Uri.EscapeDataString(ev.EventId)}")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { fields }), Encoding.UTF8, "application/json"),
+            };
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            }
+            var res = await _http.SendAsync(req);
+            if (res.StatusCode == System.Net.HttpStatusCode.Unauthorized && authSession is not null)
+            {
+                res.Dispose();
+                token = await GetBearerTokenAsync(forceRefresh: true);
+                using var retryReq = new HttpRequestMessage(HttpMethod.Patch, $"{baseDocs}/activityEvents/{Uri.EscapeDataString(ev.EventId)}")
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new { fields }), Encoding.UTF8, "application/json"),
+                };
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    retryReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                }
+                res = await _http.SendAsync(retryReq);
+            }
+            using (res)
+            {
+                if (!res.IsSuccessStatusCode)
+                {
+                    ScheduleRetry();
+                    Console.WriteLine($"Firestore REST HTTP {(int)res.StatusCode}; se conserva la cola local.");
+                    break;
+                }
+            }
+            accepted.Add(ev.EventId);
+            if (ev.EventType == ActivityEventType.ActivitySample && !ev.IsIdle && ev.DurationSeconds > 0)
+            {
+                activeSamples.Add(ev);
+            }
+        }
+
+        if (activeSamples.Count > 0)
+        {
+            var dateKey = activeSamples[0].CapturedAtUtc.ToLocalTime().ToString("yyyy-MM-dd");
+            var blockId = $"{config.UserId}_{dateKey}_unclassified_unclassified";
+            var batchSeconds = activeSamples.Sum(s => s.DurationSeconds);
+            var batchTools = activeSamples.Select(s => s.ProcessName).Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var firstActivityIso = activeSamples[0].CapturedAtUtc.ToString("O");
+            var lastActivityIso = activeSamples[^1].CapturedAtUtc.ToString("O");
+            var nowIso = DateTimeOffset.UtcNow.ToString("O");
+
+            var blockToken = await GetBearerTokenAsync();
+            var blockUrl = $"{baseDocs}/dailyBlocks/{Uri.EscapeDataString(blockId)}";
+            long existingTotal = 0;
+            long existingAuto = 0;
+
+            using (var getReq = new HttpRequestMessage(HttpMethod.Get, blockUrl))
+            {
+                if (!string.IsNullOrWhiteSpace(blockToken))
+                    getReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", blockToken);
+                using var getRes = await _http.SendAsync(getReq);
+                if (getRes.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(await getRes.Content.ReadAsStringAsync());
+                    if (doc.RootElement.TryGetProperty("fields", out var f))
+                    {
+                        if (f.TryGetProperty("totalSeconds", out var ts) && ts.TryGetProperty("integerValue", out var tsv) && long.TryParse(tsv.GetString(), out var tVal))
+                            existingTotal = tVal;
+                        if (f.TryGetProperty("automaticSeconds", out var aus) && aus.TryGetProperty("integerValue", out var ausv) && long.TryParse(ausv.GetString(), out var aVal))
+                            existingAuto = aVal;
+                        if (f.TryGetProperty("firstActivityAtUtc", out var fa) && fa.TryGetProperty("stringValue", out var fav) && !string.IsNullOrWhiteSpace(fav.GetString()))
+                            firstActivityIso = fav.GetString()!;
+                        if (f.TryGetProperty("toolsUsed", out var tu) && tu.TryGetProperty("arrayValue", out var au) && au.TryGetProperty("values", out var vals))
+                        {
+                            foreach (var item in vals.EnumerateArray())
+                            {
+                                if (item.TryGetProperty("stringValue", out var sv) && !string.IsNullOrWhiteSpace(sv.GetString()))
+                                    batchTools.Add(sv.GetString()!);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var totalSeconds = existingTotal + batchSeconds;
+            var automaticSeconds = existingAuto + batchSeconds;
+            var tools = batchTools.Select(p => new { stringValue = p }).ToArray();
+
+            var blockFields = new Dictionary<string, object>
+            {
+                ["id"] = new { stringValue = blockId },
+                ["userId"] = new { stringValue = config.UserId },
+                ["dateKey"] = new { stringValue = dateKey },
+                ["clientId"] = new { nullValue = (string?)null },
+                ["clientName"] = new { stringValue = "Sin clasificar" },
+                ["processId"] = new { nullValue = (string?)null },
+                ["processName"] = new { stringValue = "Sin clasificar" },
+                ["classificationMethod"] = new { stringValue = "unclassified" },
+                ["classificationConfidence"] = new { doubleValue = 0.0 },
+                ["origin"] = new { stringValue = "automatic" },
+                ["status"] = new { stringValue = "pending" },
+                ["totalSeconds"] = new { integerValue = totalSeconds.ToString() },
+                ["automaticSeconds"] = new { integerValue = automaticSeconds.ToString() },
+                ["manualAdjustmentSeconds"] = new { integerValue = "0" },
+                ["toolsUsed"] = new { arrayValue = new { values = tools } },
+                ["firstActivityAtUtc"] = new { stringValue = firstActivityIso },
+                ["lastActivityAtUtc"] = new { stringValue = lastActivityIso },
+                ["updatedAtUtc"] = new { stringValue = nowIso },
+            };
+
+            using var blockReq = new HttpRequestMessage(HttpMethod.Patch, blockUrl)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { fields = blockFields }), Encoding.UTF8, "application/json"),
+            };
+            if (!string.IsNullOrWhiteSpace(blockToken))
+            {
+                blockReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", blockToken);
+            }
+            await _http.SendAsync(blockReq);
+        }
+
+        if (accepted.Count > 0)
+        {
+            await store.DeleteAsync(accepted);
+            _failures = 0;
+            Interlocked.Exchange(ref _retryAfterUtcTicks, 0);
+        }
+    }
 
     public async Task<bool?> GetRemotePauseAsync()
     {
@@ -331,7 +590,7 @@ internal sealed class ActivityCapture : IActivityCapture
                 var elapsed=Math.Max(0,(int)(now-_lastSample).TotalSeconds);
                 _current=c with { DurationSeconds=c.DurationSeconds+elapsed,IdleSeconds=idleSeconds }; _lastSample=now;
             }
-            if(!flush && _current is { DurationSeconds: > 0 } && (now-_lastDiskFlush).TotalSeconds>=60)
+            if(!flush && _current is { DurationSeconds: > 0 } && (now-_lastDiskFlush).TotalSeconds>=10)
             {
                 _ram.Add(_current with { CapturedAtUtc=now });
                 _current=_current with { EventId=Guid.NewGuid().ToString("N"),CapturedAtUtc=now,DurationSeconds=0 };

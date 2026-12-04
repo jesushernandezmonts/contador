@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Bell, CheckSquare, Loader2, LogOut, Search, Settings, Users, Volume2, VolumeX } from 'lucide-react';
+import { Bell, CheckSquare, History, Loader2, LogOut, Search, Settings, Users, Volume2, VolumeX } from 'lucide-react';
 import {
   AdminPanel,
   BandejaConciliacion,
   ClientesPanel,
   PopupRetorno,
 } from './components';
+import { HistorialPanel } from './components/Historial/HistorialPanel';
 import Login from './components/Login/Login';
 import type { IConciliacionService } from './models';
 import { emulatorConciliacionService, isFirebaseEmulatorMode } from './services/emulatorConciliacionService';
@@ -14,7 +15,7 @@ import { isSoundEnabled, playSound, setSoundEnabled } from './utils/soundEffects
 import { useAuthRole } from './utils/useAuthRole';
 import './styles/app.css';
 
-type Tab = 'bandeja' | 'clientes' | 'admin';
+type Tab = 'bandeja' | 'historial' | 'clientes' | 'admin';
 
 export interface AppProps {
   service?: IConciliacionService;
@@ -89,20 +90,32 @@ function AppShell({ service, userEmail, role, onLogout }: AppShellProps) {
             </button>
             <button
               type="button"
-              className={`nav-tab ${tab === 'clientes' ? 'active' : ''}`}
-              onClick={() => setTab('clientes')}
+              className={`nav-tab ${tab === 'historial' ? 'active' : ''}`}
+              onClick={() => setTab('historial')}
             >
-              <Users size={16} />
-              Clientes
+              <History size={16} />
+              Historial
             </button>
-            <button
-              type="button"
-              className={`nav-tab ${tab === 'admin' ? 'active' : ''}`}
-              onClick={() => setTab('admin')}
-            >
-              <Settings size={16} />
-              Admin (Procesos / Idle)
-            </button>
+            {(!role || role.toUpperCase() === 'ADMIN' || role.toUpperCase() === 'SUPERVISOR') && (
+              <>
+                <button
+                  type="button"
+                  className={`nav-tab ${tab === 'clientes' ? 'active' : ''}`}
+                  onClick={() => setTab('clientes')}
+                >
+                  <Users size={16} />
+                  Clientes
+                </button>
+                <button
+                  type="button"
+                  className={`nav-tab ${tab === 'admin' ? 'active' : ''}`}
+                  onClick={() => setTab('admin')}
+                >
+                  <Settings size={16} />
+                  Admin (Procesos / Idle)
+                </button>
+              </>
+            )}
           </div>
 
           <div className="sidebar-footer">
@@ -190,8 +203,10 @@ function AppShell({ service, userEmail, role, onLogout }: AppShellProps) {
               service={service}
               refreshTrigger={refreshTrigger}
               searchQuery={searchQuery}
+              autoStartTimer={Boolean(userEmail)}
             />
           )}
+          {tab === 'historial' && <HistorialPanel service={service} />}
           {tab === 'clientes' && <ClientesPanel service={service} />}
           {tab === 'admin' && <AdminPanel service={service} />}
         </main>

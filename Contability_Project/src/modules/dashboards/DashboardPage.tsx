@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { where } from 'firebase/firestore'
+import { collection, onSnapshot, query, where } from 'firebase/firestore'
+import { db } from '../../firebase/config'
 import { useAuth } from '../../hooks/useAuth'
 import { tasksService } from '../tasks/tasksService'
 import { isOverdue } from '../tasks/TasksPage'
@@ -47,6 +48,7 @@ export default function DashboardPage() {
   const [clients, setClients] = useState<Client[]>([])
   const [obligations, setObligations] = useState<Obligation[]>([])
   const [entries, setEntries] = useState<TimeEntry[]>([])
+  const [confirmedBlocks, setConfirmedBlocks] = useState<TimeEntry[]>([])
   const [rates, setRates] = useState<ClientRate[]>([])
 
   const [period, setPeriod] = useState(currentMonthValue())
@@ -69,6 +71,45 @@ export default function DashboardPage() {
     return timeEntriesService.subscribe(setEntries, isOperator ? [where('userId', '==', profile.id)] : [])
   }, [profile, isOperator])
 
+  // Respaldo: incluir bloques confirmados de dailyBlocks que aún no estén en timeEntries.
+  useEffect(() => {
+    if (!profile) return
+    const constraints = isOperator
+      ? [where('userId', '==', profile.id), where('status', '==', 'confirmed')]
+      : [where('status', '==', 'confirmed')]
+    const q = query(collection(db, 'dailyBlocks'), ...constraints)
+    return onSnapshot(
+      q,
+      (snap) => {
+        const mapped: TimeEntry[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>
+          const totalSec = Number(data.totalSeconds ?? 0)
+          const startMs = Date.parse(String(data.firstActivityAtUtc || data.updatedAtUtc || '')) || Date.now()
+          return {
+            id: d.id,
+            userId: String(data.userId ?? ''),
+            clientId: String(data.clientId ?? ''),
+            projectId: '',
+            taskId: '',
+            description: `${String(data.clientName ?? 'Sin cliente')} — ${String(data.processName ?? 'Sin proceso')}`,
+            startTime: startMs,
+            endTime: startMs + totalSec * 1000,
+            duration: totalSec,
+            type: 'MANUAL' as const,
+            status: 'STOPPED' as const,
+          }
+        })
+        setConfirmedBlocks(mapped)
+      },
+      () => setConfirmedBlocks([]),
+    )
+  }, [profile, isOperator])
+
+  const allEntries = useMemo(() => {
+    const ids = new Set(entries.map((e) => e.id))
+    return [...entries, ...confirmedBlocks.filter((b) => !ids.has(b.id))]
+  }, [entries, confirmedBlocks])
+
   // Las tarifas (HU-48) las leen Supervisor/Admin; el Operador no ve cobros.
   useEffect(() => {
     if (!profile || isOperator) return
@@ -79,13 +120,13 @@ export default function DashboardPage() {
 
   const pick = (offset: number) => {
     const range = monthRange(period, offset)
-    return entries
+    return allEntries
       .filter((e) => e.status === 'STOPPED' && inRange(entryDate(e), range))
       .filter((e) => !clientId || e.clientId === clientId)
       .filter((e) => !employee || e.userId === employee)
   }
-  const current = useMemo(() => pick(0), [entries, period, clientId, employee]) // eslint-disable-line react-hooks/exhaustive-deps
-  const previous = useMemo(() => pick(-1), [entries, period, clientId, employee]) // eslint-disable-line react-hooks/exhaustive-deps
+  const current = useMemo(() => pick(0), [allEntries, period, clientId, employee]) // eslint-disable-line react-hooks/exhaustive-deps
+  const previous = useMemo(() => pick(-1), [allEntries, period, clientId, employee]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!profile) return null
 

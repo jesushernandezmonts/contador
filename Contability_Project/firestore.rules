@@ -590,13 +590,20 @@ service cloud.firestore {
     }
 
     match /activityEvents/{eventId} {
-      allow read: if trackerOwner()
-        || trackerReviewer();
-      allow create: if trackerOwnerCreate();
-      allow update: if trackerOwner()
-        && request.resource.data.userId == resource.data.userId;
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || trackerReviewer());
+      allow create, update: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid;
       allow delete: if trackerOwner()
         || trackerReviewer();
+    }
+
+    match /meetingSessions/{sessionId} {
+      allow read: if isSignedIn()
+        && (resource == null || resource.data.userId == request.auth.uid || trackerReviewer());
+      allow create, update: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid;
+      allow delete: if false;
     }
 
     match /ingestBatches/{batchId} {
@@ -608,8 +615,12 @@ service cloud.firestore {
     match /dailyBlocks/{blockId} {
       allow read: if trackerOwner()
         || trackerReviewer();
-      allow create, update, delete: if false;
+      allow create, update: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid;
+      allow delete: if false;
     }
+
+    // Duplicado eliminado (ver regla /activityEvents/{eventId} arriba)
 
     match /processCatalog/{processId} {
       allow read: if hasAnyRole([

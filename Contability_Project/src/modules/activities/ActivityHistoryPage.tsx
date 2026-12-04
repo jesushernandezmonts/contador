@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { where } from 'firebase/firestore'
+import { collection, onSnapshot, query, where } from 'firebase/firestore'
+import { db } from '../../firebase/config'
 import { activitiesService } from './activitiesService'
 import { trackedAppsService } from './trackedAppsService'
 import { appNameOf } from './appName'
@@ -13,6 +14,7 @@ import { Activity, TimeSuggestion, TrackedApp } from '../../models'
 export default function ActivityHistoryPage() {
   const { profile } = useAuth()
   const [all, setAll] = useState<Activity[]>([])
+  const [liveEvents, setLiveEvents] = useState<Activity[]>([])
   const [apps, setApps] = useState<TrackedApp[]>([])
   const [suggestions, setSuggestions] = useState<TimeSuggestion[]>([])
   const [loading, setLoading] = useState(true)
@@ -28,14 +30,51 @@ export default function ActivityHistoryPage() {
     if (!profile) return
     const u1 = activitiesService.subscribe((items) => { setAll(items); setLoading(false) }, [where('userId', '==', profile.id)])
     const u2 = timeSuggestionsService.subscribe(setSuggestions, [where('userId', '==', profile.id)])
-    return () => { u1(); u2() }
+    const qEvents = query(collection(db, 'activityEvents'), where('userId', '==', profile.id))
+    const u3 = onSnapshot(
+      qEvents,
+      (snap) => {
+        const mapped: Activity[] = snap.docs
+          .map((d) => {
+            const ev = d.data() as Record<string, unknown>
+            const capturedIso = String(ev.capturedAtUtc ?? '')
+            const endMs = Date.parse(capturedIso) || Date.now()
+            const duration = Math.max(1, Number(ev.durationSeconds ?? 0))
+            const startMs = Math.max(0, endMs - duration * 1000)
+            const domain = String(ev.processName ?? ev.browserUrl ?? 'desktop')
+            return {
+              id: d.id,
+              userId: String(ev.userId ?? profile.id),
+              domain,
+              title: String(ev.windowTitle ?? domain),
+              startTime: startMs,
+              endTime: endMs,
+              duration,
+              source: 'desktop' as const,
+              createdAt: endMs,
+            }
+          })
+          .sort((a, b) => b.endTime - a.endTime)
+          .slice(0, 50)
+        setLiveEvents(mapped)
+        setLoading(false)
+      },
+      (err) => {
+        console.warn('[activityEvents]', err.message)
+        setLoading(false)
+      },
+    )
+    return () => { u1(); u2(); u3() }
   }, [profile])
 
   const [start, end] = dayRange(day)
-  const rows = useMemo(
-    () => all.filter((a) => a.startTime >= start && a.startTime < end).sort((a, b) => a.startTime - b.startTime),
-    [all, start, end]
-  )
+  const rows = useMemo(() => {
+    const combined = [...liveEvents, ...all.filter((a) => !liveEvents.some((l) => l.id === a.id))]
+    return combined
+      .filter((a) => a.startTime >= start && a.startTime < end)
+      .sort((a, b) => b.startTime - a.startTime)
+      .slice(0, 50)
+  }, [all, liveEvents, start, end])
 
   // Actividades que ya están en una sugerencia pendiente o aprobada no se pueden volver a elegir (HU-60).
   // Las de una sugerencia descartada no se sugieren solas (HU-61), pero se pueden elegir a mano.

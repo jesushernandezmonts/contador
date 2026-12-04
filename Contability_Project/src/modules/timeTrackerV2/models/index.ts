@@ -19,6 +19,7 @@ export interface BloqueTiempo {
   horaInicio: string; // HH:mm
   horaFin: string; // HH:mm
   duracionMinutos: number;
+  duracionSegundos?: number;
   clienteId: string | null;
   procesoId: string | null;
   estado: EstadoBloque;
@@ -26,9 +27,41 @@ export interface BloqueTiempo {
   tituloVentana?: string;
   appOrigen?: string;
   rutaDetectada?: string;
+  metodoClasificacion?: string;
   notas?: string;
   motivoUltimoAjuste?: string;
   historialAjustes?: AjusteTiempo[];
+  activityDetails?: {
+    kind: 'meeting';
+    modality: 'remote' | 'in_person';
+    medium: string | null;
+    contact: string | null;
+    description: string;
+  };
+}
+
+export interface MeetingSession {
+  id: string;
+  clientId: string;
+  clientName: string;
+  processId: string;
+  processName: string;
+  description: string;
+  modality: 'remote' | 'in_person';
+  medium: string | null;
+  contact: string | null;
+  startedAtUtc: string;
+  status: 'open' | 'closed';
+}
+
+export interface StartMeetingInput {
+  requestId: string;
+  clientId: string;
+  processId: string;
+  description: string;
+  modality: 'remote' | 'in_person';
+  medium?: string;
+  contact?: string;
 }
 
 export interface Cliente {
@@ -78,6 +111,7 @@ export interface EventoRetorno {
   horaInicioIdle: string;
   horaFinIdle: string;
   duracionMinutos: number;
+  duracionSegundos?: number;
   ultimoClienteId: string | null;
   ultimoProcesoId: string | null;
   ultimoBloqueTitulo?: string;
@@ -92,6 +126,7 @@ export interface CrearBloqueManualInput {
   fecha: string;
   horaInicio: string;
   duracionMinutos: number;
+  duracionSegundos?: number;
   clienteId: string;
   procesoId: string;
   notas?: string;
@@ -99,6 +134,7 @@ export interface CrearBloqueManualInput {
 
 export interface EditarBloqueInput {
   duracionMinutos: number;
+  duracionSegundos?: number;
   motivo: string;
   notas?: string;
 }
@@ -131,6 +167,9 @@ export interface IConciliacionService {
   editarBloqueConMotivo(id: string, input: EditarBloqueInput): Promise<BloqueTiempo>;
   descartarBloque(id: string, motivo?: string): Promise<BloqueTiempo>;
   crearBloqueManual(input: CrearBloqueManualInput): Promise<BloqueTiempo>;
+  getActiveMeeting(): Promise<MeetingSession | null>;
+  startMeeting(input: StartMeetingInput): Promise<MeetingSession>;
+  finishMeeting(sessionId: string): Promise<BloqueTiempo>;
 
   getClientes(): Promise<Cliente[]>;
   guardarCliente(cliente: Omit<Cliente, 'id'> & { id?: string }): Promise<Cliente>;
@@ -149,4 +188,19 @@ export interface IConciliacionService {
 
   getEventoRetornoMock(): Promise<EventoRetorno>;
   resolverRetorno(input: ResolverRetornoInput): Promise<BloqueTiempo | null>;
+  getTimeEntries?(): Promise<HistorialTimeEntry[]>;
+}
+
+export interface HistorialTimeEntry {
+  id: string;
+  userId: string;
+  clientId: string;
+  projectId: string;
+  taskId: string;
+  startTime: string;
+  endTime: string;
+  duration: number;
+  description: string;
+  type: 'LEA_MEMORY' | 'MANUAL';
+  status: 'STOPPED';
 }

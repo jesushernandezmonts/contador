@@ -6,6 +6,7 @@ import { playSound } from '../../utils/soundEffects';
 export interface CronometroEnVivoProps {
   clientes: Cliente[];
   procesos: Proceso[];
+  autoStart?: boolean;
   onRegistrarTiempo: (params: {
     clienteId: string;
     procesoId: string;
@@ -24,10 +25,16 @@ function formatClock(totalSeconds: number): string {
 export function CronometroEnVivo({
   clientes,
   procesos,
+  autoStart = false,
   onRegistrarTiempo,
 }: CronometroEnVivoProps) {
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState(autoStart);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [startedAt, setStartedAt] = useState<string | null>(() => {
+    if (!autoStart) return null;
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
   const [clienteId, setClienteId] = useState('');
   const [procesoId, setProcesoId] = useState('');
   const [saving, setSaving] = useState(false);
@@ -53,6 +60,12 @@ export function CronometroEnVivo({
 
   const handleToggle = () => {
     playSound('tick');
+    if (!running && !startedAt) {
+      const now = new Date();
+      setStartedAt(
+        `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+      );
+    }
     setRunning((prev) => !prev);
   };
 
@@ -60,6 +73,7 @@ export function CronometroEnVivo({
     playSound('action');
     setRunning(false);
     setElapsedSec(0);
+    setStartedAt(null);
   };
 
   const handleRegistrar = async () => {
@@ -68,16 +82,21 @@ export function CronometroEnVivo({
     try {
       const minutos = Math.max(1, Math.round(elapsedSec / 60));
       const now = new Date();
-      const hh = String(now.getHours()).padStart(2, '0');
-      const mm = String(now.getMinutes()).padStart(2, '0');
+      const fallbackHora = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       await onRegistrarTiempo({
         clienteId,
         procesoId,
         duracionMinutos: minutos,
-        horaInicio: `${hh}:${mm}`,
+        horaInicio: startedAt ?? fallbackHora,
       });
-      setRunning(false);
       setElapsedSec(0);
+      if (autoStart) {
+        setRunning(true);
+        setStartedAt(fallbackHora);
+      } else {
+        setRunning(false);
+        setStartedAt(null);
+      }
     } finally {
       setSaving(false);
     }
@@ -88,6 +107,7 @@ export function CronometroEnVivo({
       <div className="timer-status">
         <span className={`timer-dot ${running ? 'pulse' : ''}`} aria-hidden="true" />
         <span className="timer-digits">{formatClock(elapsedSec)}</span>
+        {startedAt && <span className="timer-started-tag">Inicio {startedAt}</span>}
       </div>
 
       <div className="timer-selectors">
@@ -97,6 +117,9 @@ export function CronometroEnVivo({
           value={clienteId}
           onChange={(e) => setClienteId(e.target.value)}
         >
+          {clientes.length === 0 && (
+            <option value="">Sin clientes (crea uno en Clientes)</option>
+          )}
           {clientes.map((c) => (
             <option key={c.id} value={c.id}>
               {c.nombre}
@@ -110,6 +133,9 @@ export function CronometroEnVivo({
           value={procesoId}
           onChange={(e) => setProcesoId(e.target.value)}
         >
+          {procesos.filter((p) => p.activo).length === 0 && (
+            <option value="">Sin procesos activos</option>
+          )}
           {procesos
             .filter((p) => p.activo)
             .map((p) => (

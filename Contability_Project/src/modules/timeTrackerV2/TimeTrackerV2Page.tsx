@@ -6,9 +6,11 @@ import {
   ClientesPanel,
   PopupRetorno,
 } from './components'
+import { HistorialPanel } from './components/Historial/HistorialPanel'
 import { emulatorConciliacionService } from './services/emulatorConciliacionService'
+import './timeTrackerV2.css'
 
-type Section = 'bandeja' | 'clientes' | 'admin'
+type Section = 'bandeja' | 'historial' | 'clientes' | 'admin'
 
 export default function TimeTrackerV2Page() {
   const { profile } = useAuth()
@@ -25,7 +27,7 @@ export default function TimeTrackerV2Page() {
 
   return (
     <div className="module-page">
-      <h1>Time Tracker V2</h1>
+      <h1>Time Tracker</h1>
       <p className="page-subtitle">
         Conciliación diaria, clasificación y confirmación de bloques
       </p>
@@ -37,6 +39,13 @@ export default function TimeTrackerV2Page() {
           onClick={() => setSection('bandeja')}
         >
           Bandeja diaria
+        </button>
+        <button
+          type="button"
+          className={section === 'historial' ? 'btn btn-primary' : 'btn'}
+          onClick={() => setSection('historial')}
+        >
+          Historial
         </button>
         {canManageTracker && (
           <button
@@ -69,7 +78,11 @@ export default function TimeTrackerV2Page() {
         <BandejaConciliacion
           service={emulatorConciliacionService}
           refreshTrigger={refreshTrigger}
+          autoStartTimer
         />
+      )}
+      {section === 'historial' && (
+        <HistorialPanel service={emulatorConciliacionService} />
       )}
       {section === 'clientes' && canManageTracker && (
         <ClientesPanel service={emulatorConciliacionService} />

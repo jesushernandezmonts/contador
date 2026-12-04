@@ -6,6 +6,7 @@ import { playSound } from '../../utils/soundEffects';
 export interface CronometroEnVivoProps {
   clientes: Cliente[];
   procesos: Proceso[];
+  autoStart?: boolean;
   onRegistrarTiempo: (params: {
     clienteId: string;
     procesoId: string;
@@ -24,11 +25,16 @@ function formatClock(totalSeconds: number): string {
 export function CronometroEnVivo({
   clientes,
   procesos,
+  autoStart = false,
   onRegistrarTiempo,
 }: CronometroEnVivoProps) {
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState(autoStart);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [startedAt, setStartedAt] = useState<string | null>(null);
+  const [startedAt, setStartedAt] = useState<string | null>(() => {
+    if (!autoStart) return null;
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
   const [clienteId, setClienteId] = useState('');
   const [procesoId, setProcesoId] = useState('');
   const [saving, setSaving] = useState(false);
@@ -83,9 +89,14 @@ export function CronometroEnVivo({
         duracionMinutos: minutos,
         horaInicio: startedAt ?? fallbackHora,
       });
-      setRunning(false);
       setElapsedSec(0);
-      setStartedAt(null);
+      if (autoStart) {
+        setRunning(true);
+        setStartedAt(fallbackHora);
+      } else {
+        setRunning(false);
+        setStartedAt(null);
+      }
     } finally {
       setSaving(false);
     }

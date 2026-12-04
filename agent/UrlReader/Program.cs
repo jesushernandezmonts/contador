@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -47,7 +48,7 @@ internal static class Program
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
             foreach (AutomationElement element in edits)
             {
-                var value = element.GetCurrentPropertyValue(AutomationElement.ValueValueProperty) as string;
+                var value = element.TryGetCurrentPattern(ValuePattern.Pattern, out var pat) && pat is ValuePattern vp ? vp.Current.Value : null;
                 var normalized = NormalizeBrowserUrl(value);
                 if (normalized is not null) return normalized;
             }

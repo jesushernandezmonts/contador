@@ -12,7 +12,7 @@ export const userCostsService = {
     return onSnapshot(
       collection(db, 'userCosts'),
       (snap) => callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as UserCost)),
-      onError
+      onError ?? ((err) => console.warn('[userCosts]', err.message))
     )
   },
   async set(userId: string, hourlyCost: number, updatedBy: string): Promise<void> {

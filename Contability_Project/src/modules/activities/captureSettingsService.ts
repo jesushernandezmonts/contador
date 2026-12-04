@@ -12,7 +12,11 @@ export function normalizeSettings(uid: string, data: Record<string, unknown> | u
 }
 
 export function subscribeCaptureSettings(uid: string, callback: (s: CaptureSettings) => void): () => void {
-  return onSnapshot(doc(db, 'captureSettings', uid), (snap) => callback(normalizeSettings(uid, snap.exists() ? snap.data() : undefined)))
+  return onSnapshot(
+    doc(db, 'captureSettings', uid),
+    (snap) => callback(normalizeSettings(uid, snap.exists() ? snap.data() : undefined)),
+    (err) => console.warn('[captureSettings]', err.message),
+  )
 }
 
 // merge: solo se escriben los campos indicados; lo demás del documento se conserva.

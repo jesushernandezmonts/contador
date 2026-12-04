@@ -184,4 +184,19 @@ export interface IConciliacionService {
 
   getEventoRetornoMock(): Promise<EventoRetorno>;
   resolverRetorno(input: ResolverRetornoInput): Promise<BloqueTiempo | null>;
+  getTimeEntries?(): Promise<HistorialTimeEntry[]>;
+}
+
+export interface HistorialTimeEntry {
+  id: string;
+  userId: string;
+  clientId: string;
+  projectId: string;
+  taskId: string;
+  startTime: string;
+  endTime: string;
+  duration: number;
+  description: string;
+  type: 'LEA_MEMORY' | 'MANUAL';
+  status: 'STOPPED';
 }

@@ -48,9 +48,16 @@ export function createFirestoreService<T extends { id: string }>(collectionName:
 
     // Suscripción en tiempo real a un solo documento.
     subscribeOne(id: string, callback: (item: T | null) => void): () => void {
-      return onSnapshot(doc(db, collectionName, id), (snap) => {
-        callback(snap.exists() ? ({ id: snap.id, ...snap.data() } as T) : null)
-      })
+      return onSnapshot(
+        doc(db, collectionName, id),
+        (snap) => {
+          callback(snap.exists() ? ({ id: snap.id, ...snap.data() } as T) : null)
+        },
+        (err) => {
+          console.warn(`[Firestore:${collectionName}]`, err.message)
+          callback(null)
+        },
+      )
     },
 
     // Suscripción en tiempo real, útil para dashboards y listas que deben
@@ -61,9 +68,16 @@ export function createFirestoreService<T extends { id: string }>(collectionName:
       onError?: (error: Error) => void
     ): () => void {
       const q = query(colRef, ...constraints)
-      return onSnapshot(q, (snap) => {
-        callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T))
-      }, onError)
+      return onSnapshot(
+        q,
+        (snap) => {
+          callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T))
+        },
+        (err) => {
+          if (onError) onError(err)
+          else console.warn(`[Firestore:${collectionName}]`, err.message)
+        },
+      )
     },
   }
 }

@@ -35,7 +35,7 @@ import type {
 import { auth, db, functions } from './firebase';
 
 export const isFirebaseEmulatorMode =
-  import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
+  import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true';
 
 function formatHHmm(isoUtc: string): string {
   const date = new Date(isoUtc);

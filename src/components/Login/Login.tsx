@@ -1,5 +1,14 @@
 import { useState } from "react";
+import { Briefcase, ShieldCheck } from "lucide-react";
 import { login } from "../../services/authService";
+import "./Login.css";
+
+const DEMO_PASSWORD = "DemoPassword123!";
+
+const ACCESOS_DEMO = [
+    { etiqueta: "Operador", detalle: "Conciliación diaria", email: "operator.demo@mock.local", icono: Briefcase },
+    { etiqueta: "Administrador", detalle: "Procesos y configuración", email: "admin.demo@mock.local", icono: ShieldCheck },
+];
 
 export default function Login() {
     const [email, setEmail] = useState("");
@@ -7,88 +16,87 @@ export default function Login() {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    async function handleSubmit(e: React.FormEvent) {
-        e.preventDefault();
+    async function entrar(correo: string, clave: string) {
         setLoading(true);
         setError(null);
         try {
-            await login(email, password);
+            await login(correo, clave);
         } catch {
-            setError("No se pudo iniciar sesión. Revisa tu correo y contraseña.");
+            setError("No se pudo iniciar sesión. Revise su correo y contraseña.");
         } finally {
             setLoading(false);
         }
     }
 
-    return (
-        <div
-            style={{
-                minHeight: "100vh",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                padding: "1.5rem",
-            }}
-        >
-            <form
-                onSubmit={handleSubmit}
-                className="card"
-                style={{
-                    width: "100%",
-                    maxWidth: "400px",
-                    padding: "2rem",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "1rem",
-                }}
-            >
-                <div style={{ marginBottom: "0.25rem" }}>
-                    <h1 style={{ fontSize: "1.35rem", margin: 0 }}>Contador · Time Tracker</h1>
-                    <p style={{ margin: "0.25rem 0 0", opacity: 0.75, fontSize: "0.9rem" }}>
-                        Inicia sesión para conciliar tu jornada
-                    </p>
-                </div>
+    function handleSubmit(e: React.FormEvent) {
+        e.preventDefault();
+        void entrar(email, password);
+    }
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
-                    <label htmlFor="email" style={{ fontWeight: 600, fontSize: "0.9rem" }}>
-                        Correo
-                    </label>
+    return (
+        <main className="login-page">
+            <section className="login-card" aria-labelledby="login-titulo">
+                <header className="login-header">
+                    <p className="login-marca">Despacho Contable</p>
+                    <h1 id="login-titulo">Acceso al sistema de conciliación</h1>
+                    <p className="login-sub">Ingrese con su cuenta del despacho para continuar.</p>
+                </header>
+
+                <form onSubmit={handleSubmit} className="login-form">
+                    <label htmlFor="email">Correo del despacho</label>
                     <input
                         id="email"
                         type="email"
+                        autoComplete="username"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="operator.demo@mock.local"
                         required
-                        style={{ padding: "0.55rem 0.75rem", borderRadius: "6px", border: "1px solid #cbd5e1" }}
                     />
-                </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
-                    <label htmlFor="password" style={{ fontWeight: 600, fontSize: "0.9rem" }}>
-                        Contraseña
-                    </label>
+                    <label htmlFor="password">Contraseña</label>
                     <input
                         id="password"
                         type="password"
+                        autoComplete="current-password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
                         required
-                        style={{ padding: "0.55rem 0.75rem", borderRadius: "6px", border: "1px solid #cbd5e1" }}
                     />
-                </div>
 
-                <button type="submit" disabled={loading} className="btn btn-primary" style={{ marginTop: "0.5rem" }}>
-                    {loading ? "Entrando…" : "Entrar"}
-                </button>
+                    <button type="submit" className="login-btn" disabled={loading}>
+                        {loading ? "Verificando…" : "Ingresar"}
+                    </button>
 
-                {error && (
-                    <p role="alert" style={{ color: "#dc2626", margin: 0, fontSize: "0.9rem" }}>
-                        {error}
-                    </p>
+                    {error && (
+                        <p role="alert" className="login-error">
+                            {error}
+                        </p>
+                    )}
+                </form>
+
+                {import.meta.env.VITE_USE_FIREBASE_EMULATOR === "true" && (
+                    <div className="login-demo">
+                        <p className="login-demo-titulo">Acceso rápido de demostración</p>
+                        <div className="login-demo-lista">
+                            {ACCESOS_DEMO.map(({ etiqueta, detalle, email: correo, icono: Icono }) => (
+                                <button
+                                    key={correo}
+                                    type="button"
+                                    className="login-demo-btn"
+                                    disabled={loading}
+                                    onClick={() => void entrar(correo, DEMO_PASSWORD)}
+                                >
+                                    <Icono size={18} aria-hidden="true" />
+                                    <span>
+                                        <strong>{etiqueta}</strong>
+                                        <small>{detalle}</small>
+                                    </span>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
                 )}
-            </form>
-        </div>
+            </section>
+        </main>
     );
 }

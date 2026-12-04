@@ -1,0 +1,43 @@
+name: Build macOS agent
+
+on:
+  push:
+    branches:
+      - angy
+    paths:
+      - 'agent/**'
+      - '.github/workflows/macos-agent.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish ${{ matrix.rid }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        rid:
+          - osx-arm64
+          - osx-x64
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Publish NativeAOT agent
+        run: dotnet publish agent/LocalAgent.csproj -c Release -r ${{ matrix.rid }} -o artifacts/${{ matrix.rid }}
+
+      - name: Upload agent artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: protime-agent-${{ matrix.rid }}
+          path: artifacts/${{ matrix.rid }}/
+          if-no-files-found: error

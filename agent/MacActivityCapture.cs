@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using TimeTracker.Contracts;
+using ActivityEvent = TimeTracker.Contracts.ActivityEvent;
 
 namespace ProTime.LocalAgent;
 

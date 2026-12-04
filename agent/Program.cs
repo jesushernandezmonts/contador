@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Net.Http.Json;
 using Microsoft.Data.Sqlite;
 using TimeTracker.Contracts;
+using ActivityEvent = TimeTracker.Contracts.ActivityEvent;
 
 namespace ProTime.LocalAgent;
 
@@ -281,7 +282,7 @@ internal sealed class ActivityCapture : IActivityCapture
         var flush=false; var resumed=false; var resumedIdleSeconds=0; var now=DateTimeOffset.UtcNow;
         var remotePause = await _uploader.GetRemotePauseAsync();
         if (remotePause.HasValue && remotePause.Value != _remotePaused) await ApplyRemotePauseAsync(remotePause.Value, now);
-        if(!GetLastInputInfo(out var info))return;
+        if(!TryGetLastInputInfo(out var info))return;
         var idleSeconds=(int)Math.Min(int.MaxValue,unchecked((uint)Environment.TickCount-info.LastInputTick)/1000);
         lock(_stateLock)
         {
@@ -399,7 +400,7 @@ internal sealed class ActivityCapture : IActivityCapture
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern bool QueryFullProcessImageName(IntPtr process,int flags,StringBuilder name,ref int size);
     [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInputInfo info);
-    private static bool GetLastInputInfo(out LastInputInfo info){info=new LastInputInfo{Size=(uint)Marshal.SizeOf<LastInputInfo>()};return GetLastInputInfo(ref info);}
+    private static bool TryGetLastInputInfo(out LastInputInfo info){info=new LastInputInfo{Size=(uint)Marshal.SizeOf<LastInputInfo>()};return GetLastInputInfo(ref info);}
     [DllImport("user32.dll")] private static extern int GetMessage(out NativeMessage msg,IntPtr hwnd,uint min,uint max);
     [DllImport("user32.dll")] private static extern bool PeekMessage(out NativeMessage msg,IntPtr hwnd,uint min,uint max,uint remove);
     [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint threadId,uint msg,IntPtr wp,IntPtr lp);

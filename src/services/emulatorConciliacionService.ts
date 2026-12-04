@@ -1,5 +1,5 @@
 import type { DailyBlock } from '../../contracts/time-tracker.types';
-import type { BloqueTiempo, CategoriaProceso, Cliente, Proceso } from '../models';
+import type { BloqueTiempo, CategoriaProceso, Cliente, MeetingSession, Proceso, StartMeetingInput } from '../models';
 import { MockConciliacionService } from './mockConciliacionService';
 
 const env = import.meta.env;
@@ -118,6 +118,7 @@ function toInboxBlock(block: DailyBlock): BloqueTiempo {
     rutaDetectada: evidence.find((item) => item.filePath)?.filePath ?? undefined,
     metodoClasificacion: block.classificationMethod,
     notas: block.notes ?? undefined,
+    activityDetails: block.activityDetails,
   };
 }
 
@@ -162,6 +163,19 @@ export class EmulatorConciliacionService extends MockConciliacionService {
         color: categoria === 'nomina' ? '#059669' : categoria === 'contabilidad' ? '#2563eb' : '#7c3aed',
       };
     });
+  }
+
+  override async getActiveMeeting(): Promise<MeetingSession | null> {
+    return callEmulatorFunction<MeetingSession | null>('getActiveClientMeeting', {});
+  }
+
+  override async startMeeting(input: StartMeetingInput): Promise<MeetingSession> {
+    return callEmulatorFunction<MeetingSession>('startClientMeeting', input);
+  }
+
+  override async finishMeeting(sessionId: string): Promise<BloqueTiempo> {
+    const block = await callEmulatorFunction<DailyBlock>('finishClientMeeting', { sessionId });
+    return toInboxBlock(block);
   }
 }
 

@@ -6,6 +6,8 @@ import {
   Plus,
   RefreshCw,
   Scissors,
+  Video,
+  Square,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -13,6 +15,7 @@ import type {
   Cliente,
   EstadoBloque,
   IConciliacionService,
+  MeetingSession,
   Proceso,
 } from '../../models';
 import {
@@ -50,6 +53,7 @@ type ModalState =
   | { type: 'reasignar'; bloque: BloqueTiempo }
   | { type: 'dividir'; bloque: BloqueTiempo }
   | { type: 'editar'; bloque: BloqueTiempo }
+  | { type: 'meeting' }
   | { type: 'manual' };
 
 const ESTADO_LABELS: Record<EstadoBloque, string> = {
@@ -67,6 +71,12 @@ export function BandejaConciliacion({
   const [bloques, setBloques] = useState<BloqueTiempo[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [procesos, setProcesos] = useState<Proceso[]>([]);
+  const [activeMeeting, setActiveMeeting] = useState<MeetingSession | null>(null);
+  const [meetingModality, setMeetingModality] = useState<'remote' | 'in_person'>('remote');
+  const [meetingMedium, setMeetingMedium] = useState('');
+  const [meetingContact, setMeetingContact] = useState('');
+  const [meetingDescription, setMeetingDescription] = useState('');
+  const [meetingBusy, setMeetingBusy] = useState(false);
   const [filtroEstado, setFiltroEstado] = useState<EstadoBloque | 'todos'>('todos');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeBloqueId, setActiveBloqueId] = useState<string | null>(null);
@@ -85,14 +95,16 @@ export function BandejaConciliacion({
 
   const loadData = useCallback(async () => {
     try {
-      const [b, c, p] = await Promise.all([
+      const [b, c, p, meeting] = await Promise.all([
         service.getBloques(fecha),
         service.getClientes(),
         service.getProcesos(),
+        service.getActiveMeeting(),
       ]);
       setBloques(b);
       setClientes(c);
       setProcesos(p);
+      setActiveMeeting(meeting);
       setErrorMsg(null);
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : 'No se pudieron cargar los bloques.');
@@ -235,6 +247,61 @@ export function BandejaConciliacion({
     setModal({ type: 'manual' });
   };
 
+  const openMeeting = () => {
+    setFormError(null);
+    setFormClienteId(clientes[0]?.id ?? '');
+    setFormProcesoId(procesos.find((p) => p.activo)?.id ?? '');
+    setMeetingModality('remote');
+    setMeetingMedium('');
+    setMeetingContact('');
+    setMeetingDescription('');
+    setModal({ type: 'meeting' });
+  };
+
+  const submitStartMeeting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formClienteId || !formProcesoId || !meetingDescription.trim()) {
+      setFormError('Selecciona cliente y proceso, y describe la reunión.');
+      return;
+    }
+    setMeetingBusy(true);
+    setFormError(null);
+    try {
+      const meeting = await service.startMeeting({
+        requestId: crypto.randomUUID(),
+        clientId: formClienteId,
+        processId: formProcesoId,
+        description: meetingDescription.trim(),
+        modality: meetingModality,
+        medium: meetingMedium.trim() || undefined,
+        contact: meetingContact.trim() || undefined,
+      });
+      setActiveMeeting(meeting);
+      setModal({ type: 'none' });
+      setInfoMsg('Reunión iniciada y vinculada al cliente. La captura automática se pausará para evitar duplicar tiempo.');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'No se pudo iniciar la reunión.');
+    } finally {
+      setMeetingBusy(false);
+    }
+  };
+
+  const handleFinishMeeting = async () => {
+    if (!activeMeeting || meetingBusy) return;
+    setMeetingBusy(true);
+    setErrorMsg(null);
+    try {
+      await service.finishMeeting(activeMeeting.id);
+      setActiveMeeting(null);
+      setInfoMsg('Reunión cerrada. Se creó un bloque pendiente con el cliente, horario y modalidad.');
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo cerrar la reunión.');
+    } finally {
+      setMeetingBusy(false);
+    }
+  };
+
   const submitReasignar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (modal.type !== 'reasignar') return;
@@ -356,8 +423,24 @@ export function BandejaConciliacion({
           <button type="button" className="btn btn-primary" onClick={openManual}>
             <Plus size={16} />+ Manual
           </button>
+          <button type="button" className="btn btn-primary" onClick={openMeeting} disabled={Boolean(activeMeeting)}>
+            <Video size={16} /> Iniciar reunión
+          </button>
         </div>
       </div>
+
+      {activeMeeting && (
+        <div className="alert-info" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+          <span>
+            <strong>Reunión en curso:</strong> {activeMeeting.clientName} · {activeMeeting.description} ·{' '}
+            {activeMeeting.modality === 'remote' ? 'Remota' : 'Presencial'} · iniciada{' '}
+            {new Date(activeMeeting.startedAtUtc).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}
+          </span>
+          <button type="button" className="btn btn-primary" onClick={() => void handleFinishMeeting()} disabled={meetingBusy}>
+            <Square size={14} /> Terminar reunión
+          </button>
+        </div>
+      )}
 
       <CronometroEnVivo
         clientes={clientes}
@@ -484,7 +567,7 @@ export function BandejaConciliacion({
                     </span>
                     {bloque.origen !== 'automatico' && (
                       <span className="status-badge status-descartado">
-                        {bloque.origen === 'manual' ? 'Manual' : 'Retorno idle'}
+                        {bloque.activityDetails?.kind === 'meeting' ? 'Reunión' : bloque.origen === 'manual' ? 'Manual' : 'Retorno idle'}
                       </span>
                     )}
                   </div>
@@ -558,6 +641,15 @@ export function BandejaConciliacion({
                     </span>
                   )}
                 </div>
+
+                {bloque.activityDetails?.kind === 'meeting' && (
+                  <div className="alert-info" style={{ marginTop: '0.6rem' }}>
+                    <strong>Reunión {bloque.activityDetails.modality === 'remote' ? 'remota' : 'presencial'}:</strong>{' '}
+                    {bloque.activityDetails.description}
+                    {bloque.activityDetails.medium && <> · Medio: {bloque.activityDetails.medium}</>}
+                    {bloque.activityDetails.contact && <> · Contacto: {bloque.activityDetails.contact}</>}
+                  </div>
+                )}
 
                 {bloque.tituloVentana && (
                   <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
@@ -882,6 +974,55 @@ export function BandejaConciliacion({
               <button type="submit" className="btn btn-primary">
                 Crear bloque
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {modal.type === 'meeting' && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Iniciar reunión con cliente">
+          <form className="modal-card" onSubmit={submitStartMeeting}>
+            <h3>Iniciar reunión con cliente</h3>
+            <p className="panel-subtitle">El inicio y el cierre se registran con hora del servidor. La captura automática se pausa durante la reunión.</p>
+            {formError && <div className="alert-error" role="alert">{formError}</div>}
+            <div className="form-group">
+              <label htmlFor="meeting-client">Cliente</label>
+              <select id="meeting-client" className="form-control" value={formClienteId} onChange={(e) => setFormClienteId(e.target.value)}>
+                <option value="">-- Seleccionar cliente --</option>
+                {clientes.filter((client) => client.activo).map((client) => <option key={client.id} value={client.id}>{client.nombre}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label htmlFor="meeting-process">Proceso</label>
+              <select id="meeting-process" className="form-control" value={formProcesoId} onChange={(e) => setFormProcesoId(e.target.value)}>
+                <option value="">-- Seleccionar proceso --</option>
+                {procesos.filter((process) => process.activo).map((process) => <option key={process.id} value={process.id}>{process.codigo} — {process.nombre}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label htmlFor="meeting-modality">Modalidad</label>
+              <select id="meeting-modality" className="form-control" value={meetingModality} onChange={(e) => setMeetingModality(e.target.value as 'remote' | 'in_person')}>
+                <option value="remote">Remota</option>
+                <option value="in_person">Presencial</option>
+              </select>
+            </div>
+            {meetingModality === 'remote' && (
+              <div className="form-group">
+                <label htmlFor="meeting-medium">Medio remoto</label>
+                <input id="meeting-medium" className="form-control" value={meetingMedium} onChange={(e) => setMeetingMedium(e.target.value)} placeholder="Google Meet, Zoom, Teams..." />
+              </div>
+            )}
+            <div className="form-group">
+              <label htmlFor="meeting-contact">Contacto (opcional)</label>
+              <input id="meeting-contact" className="form-control" value={meetingContact} onChange={(e) => setMeetingContact(e.target.value)} placeholder="Nombre del contacto del cliente" />
+            </div>
+            <div className="form-group">
+              <label htmlFor="meeting-description">Motivo o actividad</label>
+              <textarea id="meeting-description" className="form-control" rows={2} maxLength={240} value={meetingDescription} onChange={(e) => setMeetingDescription(e.target.value)} placeholder="Ej. Revisión de nómina de noviembre" />
+            </div>
+            <div className="form-actions">
+              <button type="button" className="btn" onClick={() => setModal({ type: 'none' })} disabled={meetingBusy}>Cancelar</button>
+              <button type="submit" className="btn btn-primary" disabled={meetingBusy}><Video size={14} /> Iniciar cronómetro</button>
             </div>
           </form>
         </div>

@@ -78,7 +78,7 @@ function durationOutsideControlIntervals(event: ActivityEvent, intervals: Contro
   const start = end - event.durationSeconds * 1000;
   if (!Number.isFinite(start) || !Number.isFinite(end) || event.durationSeconds <= 0) return 0;
   const ranges = intervals
-    .filter((item) => item.mode === 'paused' || item.mode === 'outside')
+    .filter((item) => item.mode === 'paused' || item.mode === 'outside' || item.mode === 'meeting')
     .map((item) => [Math.max(start, Date.parse(item.startedAtUtc)), Math.min(end, item.endedAtUtc ? Date.parse(item.endedAtUtc) : Date.now())] as const)
     .filter(([rangeStart, rangeEnd]) => Number.isFinite(rangeStart) && rangeEnd > rangeStart)
     .sort((a, b) => a[0] - b[0]);

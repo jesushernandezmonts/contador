@@ -7,9 +7,11 @@ import type {
   EventoRetorno,
   IConciliacionService,
   IdleConfig,
+  MeetingSession,
   Proceso,
   ReasignarBloqueInput,
   ResolverRetornoInput,
+  StartMeetingInput,
 } from '../models';
 import {
   addMinutesToHHMM,
@@ -192,6 +194,7 @@ export class MockConciliacionService implements IConciliacionService {
   private procesos: Proceso[];
   private idleConfig: IdleConfig;
   private eventoRetorno: EventoRetorno;
+  private activeMeeting: MeetingSession | null = null;
   private seq = 100;
 
   constructor() {
@@ -386,6 +389,75 @@ export class MockConciliacionService implements IConciliacionService {
     };
     this.bloques.push(nuevo);
     return clone(nuevo);
+  }
+
+  async getActiveMeeting(): Promise<MeetingSession | null> {
+    return this.activeMeeting ? clone(this.activeMeeting) : null;
+  }
+
+  async startMeeting(input: StartMeetingInput): Promise<MeetingSession> {
+    if (this.activeMeeting) throw new Error('Ya hay una reunión activa.');
+    const client = this.clientes.find((item) => item.id === input.clientId);
+    const process = this.procesos.find((item) => item.id === input.processId);
+    if (!client || !process) throw new Error('Selecciona un cliente y proceso válidos.');
+    if (!input.description.trim()) throw new Error('Describe el motivo de la reunión.');
+    const session: MeetingSession = {
+      id: `meeting-${input.requestId}`,
+      clientId: client.id,
+      clientName: client.nombre,
+      processId: process.id,
+      processName: process.nombre,
+      description: input.description.trim(),
+      modality: input.modality,
+      medium: input.medium?.trim() || null,
+      contact: input.contact?.trim() || null,
+      startedAtUtc: new Date().toISOString(),
+      status: 'open',
+    };
+    this.activeMeeting = session;
+    return clone(session);
+  }
+
+  async finishMeeting(sessionId: string): Promise<BloqueTiempo> {
+    const session = this.activeMeeting;
+    if (!session || session.id !== sessionId) throw new Error('No hay una reunión activa para cerrar.');
+    const startedAt = new Date(session.startedAtUtc);
+    const endedAt = new Date();
+    const durationSeconds = Math.floor((endedAt.getTime() - startedAt.getTime()) / 1000);
+    if (durationSeconds <= 0) throw new Error('La reunión debe durar al menos un segundo.');
+    const localParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Mexico_City', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(startedAt);
+    const value = (type: string) => localParts.find((part) => part.type === type)?.value ?? '00';
+    const date = `${value('year')}-${value('month')}-${value('day')}`;
+    const startTime = `${value('hour')}:${value('minute')}`;
+    const endParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Mexico_City', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(endedAt);
+    const endTime = `${endParts.find((part) => part.type === 'hour')?.value ?? '00'}:${endParts.find((part) => part.type === 'minute')?.value ?? '00'}`;
+    const block: BloqueTiempo = {
+      id: `blk-${this.nextId('meeting')}`,
+      fecha: date,
+      horaInicio: startTime,
+      horaFin: endTime,
+      duracionMinutos: Math.max(1, Math.round(durationSeconds / 60)),
+      clienteId: session.clientId,
+      procesoId: session.processId,
+      estado: 'pendiente',
+      origen: 'manual',
+      appOrigen: session.medium ? `Reunión · ${session.medium}` : `Reunión · ${session.modality === 'remote' ? 'Remota' : 'Presencial'}`,
+      tituloVentana: session.description,
+      notas: [session.modality === 'remote' ? 'Modalidad: Remota' : 'Modalidad: Presencial', session.contact ? `Contacto: ${session.contact}` : null]
+        .filter(Boolean).join(' · '),
+      activityDetails: {
+        kind: 'meeting', modality: session.modality, medium: session.medium,
+        contact: session.contact, description: session.description,
+      },
+    };
+    this.bloques.push(block);
+    this.activeMeeting = null;
+    return clone(block);
   }
 
   async getClientes(): Promise<Cliente[]> {

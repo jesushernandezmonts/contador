@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type { DailyBlock } from '../../../contracts/time-tracker.types';
+import { finishClientMeeting, getActiveClientMeeting, startClientMeeting } from './meetingService';
 
 export type WhatsAppCommand =
   | { kind: 'pause'; reason: string }
   | { kind: 'outside'; clientId: string; processId: string; description: string }
   | { kind: 'return' }
+  | { kind: 'finish_meeting' }
+  | { kind: 'start_meeting'; clientId: string; processId: string; modality: 'remote' | 'in_person'; description: string; medium: string | null; contact: string | null }
   | { kind: 'status' }
   | { kind: 'unknown' };
 
@@ -19,6 +22,15 @@ export function phoneLinkId(phone: string): string {
 
 export function parseWhatsAppCommand(text: string): WhatsAppCommand {
   const trimmed = text.trim();
+  if (/^FIN\s+REUNI[ÓO]N$/i.test(trimmed)) return { kind: 'finish_meeting' };
+  const meeting = trimmed.match(/^REUNI[ÓO]N\s+([\w-]+)\s+([\w-]+)\s+(remota|presencial)\s*\|\s*(.{3,240}?)(?:\s*\|\s*([^|]{1,100}))?(?:\s*\|\s*([^|]{1,160}))?$/i);
+  if (meeting) {
+    return {
+      kind: 'start_meeting', clientId: meeting[1], processId: meeting[2],
+      modality: meeting[3].toLocaleLowerCase('es-MX') === 'remota' ? 'remote' : 'in_person',
+      description: meeting[4].trim(), medium: meeting[5]?.trim() || null, contact: meeting[6]?.trim() || null,
+    };
+  }
   const command = trimmed.match(/^(PAUSA|FUERA|REGRESO|ESTADO)\b\s*(.*)$/i);
   if (!command) return { kind: 'unknown' };
   const kind = command[1].toLocaleUpperCase('es-MX');
@@ -61,7 +73,7 @@ export async function getRemoteAgentControl(db: Firestore, uid: string) {
   const snapshot = await db.collection('agentControl').doc(uid).get();
   const data = snapshot.data();
   return {
-    paused: data?.mode === 'paused' || data?.mode === 'outside',
+    paused: data?.mode === 'paused' || data?.mode === 'outside' || data?.mode === 'meeting',
     mode: data?.mode ?? 'active',
     reason: data?.reason ?? null,
     updatedAtUtc: data?.updatedAtUtc ?? null,
@@ -79,6 +91,34 @@ export async function processWhatsAppMessage(
   const occurredAtUtc = isoFromMetaTimestamp(message.timestamp);
   const nowIso = new Date().toISOString();
 
+  if (command.kind === 'start_meeting' || command.kind === 'finish_meeting') {
+    const alreadyReceived = await messageRef.get();
+    if (alreadyReceived.exists) return String(alreadyReceived.get('reply') ?? 'Mensaje ya procesado.');
+    let reply: string;
+    if (command.kind === 'start_meeting') {
+      const requestId = message.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(-80);
+      const session = await startClientMeeting(db, uid, {
+        requestId, clientId: command.clientId, processId: command.processId,
+        description: command.description, modality: command.modality, medium: command.medium ?? undefined,
+        contact: command.contact ?? undefined, source: 'whatsapp', startedAtUtc: occurredAtUtc,
+      });
+      reply = `Reunión ${command.modality === 'remote' ? 'remota' : 'presencial'} iniciada para ${session.clientName}. El agente pausó el conteo automático; envía FIN REUNION al terminar.`;
+    } else {
+      const session = await getActiveClientMeeting(db, uid);
+      if (!session) reply = 'No hay una reunión activa para cerrar.';
+      else {
+        const block = await finishClientMeeting(db, uid, session.id, 'whatsapp', occurredAtUtc);
+        reply = `Reunión cerrada. ${Math.round(block.totalSeconds / 60)} min para ${block.clientName}; quedó pendiente en la Bandeja.`;
+      }
+    }
+    return db.runTransaction(async (tx: Transaction) => {
+      const existing = await tx.get(messageRef);
+      if (existing.exists) return String(existing.get('reply') ?? reply);
+      tx.create(messageRef, { id: message.id, userId: uid, receivedAtUtc: nowIso, text: message.text, reply });
+      return reply;
+    });
+  }
+
   return db.runTransaction(async (tx: Transaction) => {
     const [seen, stateSnap] = await Promise.all([tx.get(messageRef), tx.get(stateRef)]);
     if (seen.exists) return String(seen.get('reply') ?? 'Mensaje ya procesado.');
@@ -88,7 +128,7 @@ export async function processWhatsAppMessage(
     if (command.kind === 'status') {
       reply = state.mode === 'active' ? 'El agente está activo.' : `El agente está en pausa (${state.reason ?? state.mode}). Envía REGRESO para reanudar.`;
     } else if (command.kind === 'pause') {
-      if (state.mode !== 'active') reply = `Ya existe un intervalo abierto (${state.mode}). Envía REGRESO antes de iniciar otro.`;
+      if (state.mode !== 'active') reply = state.mode === 'meeting' ? 'Hay una reunión activa. Envía FIN REUNION al terminarla.' : `Ya existe un intervalo abierto (${state.mode}). Envía REGRESO antes de iniciar otro.`;
       else {
         tx.set(stateRef, { mode: 'paused', reason: command.reason, startedAtUtc: occurredAtUtc, sourceMessageId: message.id, updatedAtUtc: nowIso, source: 'whatsapp' });
         tx.set(db.collection('activityControlIntervals').doc(message.id), {
@@ -98,7 +138,7 @@ export async function processWhatsAppMessage(
         reply = 'Pausa registrada. El agente dejará de contar actividad al recibir el comando. Envía REGRESO para continuar.';
       }
     } else if (command.kind === 'outside') {
-      if (state.mode !== 'active') reply = `Ya existe un intervalo abierto (${state.mode}). Envía REGRESO antes de iniciar otro.`;
+      if (state.mode !== 'active') reply = state.mode === 'meeting' ? 'Hay una reunión activa. Envía FIN REUNION al terminarla.' : `Ya existe un intervalo abierto (${state.mode}). Envía REGRESO antes de iniciar otro.`;
       else {
         tx.set(stateRef, {
           mode: 'outside', reason: command.description, startedAtUtc: occurredAtUtc,
@@ -113,7 +153,8 @@ export async function processWhatsAppMessage(
         reply = 'Salida registrada y cronómetro pausado. Envía REGRESO al volver; se creará un bloque pendiente para revisar en la Bandeja.';
       }
     } else if (command.kind === 'return') {
-      if (state.mode === 'active' || typeof state.startedAtUtc !== 'string') reply = 'No hay una pausa o salida abierta.';
+      if (state.mode === 'meeting') reply = 'Hay una reunión activa. Envía FIN REUNION para cerrarla y crear el bloque.';
+      else if (state.mode === 'active' || typeof state.startedAtUtc !== 'string') reply = 'No hay una pausa o salida abierta.';
       else {
         const start = new Date(state.startedAtUtc);
         const end = new Date(occurredAtUtc);
@@ -156,7 +197,7 @@ export async function processWhatsAppMessage(
         }
       }
     } else {
-      reply = 'Comandos: PAUSA [motivo], FUERA <idCliente> <idProceso> | <actividad>, REGRESO, ESTADO.';
+      reply = 'Comandos: PAUSA [motivo], FUERA <idCliente> <idProceso> | <actividad>, REGRESO, ESTADO. Reunión: REUNION <idCliente> <idProceso> remota|presencial | <actividad> [| <medio> | <contacto>], FIN REUNION.';
     }
 
     tx.create(messageRef, { id: message.id, userId: uid, receivedAtUtc: nowIso, text: message.text, reply });

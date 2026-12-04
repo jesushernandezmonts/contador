@@ -8,6 +8,8 @@ El backend ofrece un webhook para WhatsApp Business Platform Cloud API. El telé
 - `FUERA <idCliente> <idProceso> | <actividad>`: inicia una salida contabilizable y pausa el agente. Ejemplo con los datos demo: `FUERA client-demo-alfa constancias_32d | Visita al SAT`. Al regresar se crea un bloque manual pendiente en la Bandeja.
 - `REGRESO`: cierra la pausa/salida y reanuda el agente. El webhook usa la hora del mensaje de WhatsApp para el intervalo.
 - `ESTADO`: informa si el agente está activo o pausado.
+- `REUNION <idCliente> <idProceso> remota|presencial | <actividad> [| <medio> | <contacto>]`: inicia una reunión vinculada al cliente y proceso, y pausa la captura automática. Ejemplo: `REUNION client-demo-alfa nominas remota | Revisión de nómina | Google Meet | María López`.
+- `FIN REUNION`: cierra la reunión, reanuda el agente y crea el bloque pendiente con el intervalo de los mensajes.
 
 Los ids de cliente y proceso son los ids de documento de Firestore en `clients` y `processCatalog`. El bloque de salida queda pendiente para revisión; si el id no existe, se muestra como sin clasificar.
 

@@ -7,6 +7,12 @@ import { adminAuth, adminDb } from './config/firebase';
 import { DomainError, type DomainErrorCode } from './errors/DomainError';
 import { getAgentConfig } from './services/agentConfigService';
 import { ingestActivityBatch } from './services/ingestService';
+import {
+  finishClientMeeting,
+  getActiveClientMeeting,
+  startClientMeeting,
+  type StartMeetingInput,
+} from './services/meetingService';
 import { findWhatsAppUid, getRemoteAgentControl, processWhatsAppMessage } from './services/whatsappService';
 import {
   adjustBlockTime,
@@ -61,6 +67,16 @@ export const getAgentConfigFn = withAuthenticatedCall((_uid, _data: Record<strin
 );
 
 export const getAgentControlFn = withAuthenticatedCall((uid) => getRemoteAgentControl(adminDb, uid));
+
+export const startClientMeetingFn = withAuthenticatedCall((uid, data: StartMeetingInput) =>
+  startClientMeeting(adminDb, uid, { ...data, source: 'web' }),
+);
+
+export const getActiveClientMeetingFn = withAuthenticatedCall((uid) => getActiveClientMeeting(adminDb, uid));
+
+export const finishClientMeetingFn = withAuthenticatedCall((uid, data: { sessionId: string }) =>
+  finishClientMeeting(adminDb, uid, data?.sessionId ?? '', 'web'),
+);
 
 const whatsappVerifyToken = defineSecret('WHATSAPP_VERIFY_TOKEN');
 const whatsappAppSecret = defineSecret('WHATSAPP_APP_SECRET');
@@ -241,6 +257,9 @@ export {
   discardBlockFn as discardBlock,
   getAgentConfigFn as getAgentConfig,
   getAgentControlFn as getAgentControl,
+  startClientMeetingFn as startClientMeeting,
+  getActiveClientMeetingFn as getActiveClientMeeting,
+  finishClientMeetingFn as finishClientMeeting,
   getDailyBlocksFn as getDailyBlocks,
   ingestActivityBatchFn as ingestActivityBatch,
   mergeBlocksFn as mergeBlocks,

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -70,6 +71,7 @@ internal static class DatabaseKey
     public static byte[] LoadOrCreate(string path)
     {
         if (OperatingSystem.IsMacOS()) return MacKeychain.LoadOrCreate(path);
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("El agente solo admite Windows y macOS.");
         if (File.Exists(path)) return ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
         var key = RandomNumberGenerator.GetBytes(32);
         File.WriteAllBytes(path, ProtectedData.Protect(key, Entropy, DataProtectionScope.CurrentUser));
@@ -214,6 +216,7 @@ internal interface IActivityCapture : IDisposable
     void Stop();
 }
 
+[SupportedOSPlatform("windows")]
 internal sealed class ActivityCapture : IActivityCapture
 {
     private const uint EventSystemForeground = 0x0003;

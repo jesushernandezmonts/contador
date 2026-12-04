@@ -25,10 +25,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up .NET 8
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
 
@@ -36,7 +36,7 @@ jobs:
         run: dotnet publish agent/LocalAgent.csproj -c Release -r ${{ matrix.rid }} -o artifacts/${{ matrix.rid }}
 
       - name: Upload agent artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: protime-agent-${{ matrix.rid }}
           path: artifacts/${{ matrix.rid }}/

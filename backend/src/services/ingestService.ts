@@ -29,6 +29,12 @@ interface BlockEventGroup {
   events: ActivityEvent[];
 }
 
+interface ControlInterval {
+  mode: string;
+  startedAtUtc: string;
+  endedAtUtc: string | null;
+}
+
 function sanitizeDocKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
@@ -65,6 +71,28 @@ function extractDateKey(capturedAtUtc: string): string {
 
 function activityStartAtUtc(event: ActivityEvent): string {
   return new Date(Date.parse(event.capturedAtUtc) - event.durationSeconds * 1000).toISOString();
+}
+
+function durationOutsideControlIntervals(event: ActivityEvent, intervals: ControlInterval[]): number {
+  const end = Date.parse(event.capturedAtUtc);
+  const start = end - event.durationSeconds * 1000;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || event.durationSeconds <= 0) return 0;
+  const ranges = intervals
+    .filter((item) => item.mode === 'paused' || item.mode === 'outside')
+    .map((item) => [Math.max(start, Date.parse(item.startedAtUtc)), Math.min(end, item.endedAtUtc ? Date.parse(item.endedAtUtc) : Date.now())] as const)
+    .filter(([rangeStart, rangeEnd]) => Number.isFinite(rangeStart) && rangeEnd > rangeStart)
+    .sort((a, b) => a[0] - b[0]);
+
+  let coveredMs = 0;
+  let cursorStart = -1;
+  let cursorEnd = -1;
+  for (const [rangeStart, rangeEnd] of ranges) {
+    if (cursorStart < 0) { cursorStart = rangeStart; cursorEnd = rangeEnd; continue; }
+    if (rangeStart <= cursorEnd) cursorEnd = Math.max(cursorEnd, rangeEnd);
+    else { coveredMs += cursorEnd - cursorStart; cursorStart = rangeStart; cursorEnd = rangeEnd; }
+  }
+  if (cursorStart >= 0) coveredMs += cursorEnd - cursorStart;
+  return Math.max(0, event.durationSeconds - Math.min(event.durationSeconds, Math.ceil(coveredMs / 1000)));
 }
 
 function normalizeWindowsPath(value: string): string {
@@ -259,10 +287,12 @@ export async function ingestActivityBatch(
   const batchId = buildDeterministicBatchId(authenticatedUid, payload);
   const batchRef = db.collection('ingestBatches').doc(`${authenticatedUid}_${batchId}`);
   const nowIso = new Date().toISOString();
-  const [clientsSnapshot, processesSnapshot] = await Promise.all([
+  const [clientsSnapshot, processesSnapshot, intervalsSnapshot] = await Promise.all([
     db.collection('clients').get(),
     db.collection('processCatalog').get(),
+    db.collection('activityControlIntervals').where('userId', '==', authenticatedUid).get(),
   ]);
+  const controlIntervals = intervalsSnapshot.docs.map((document) => document.data() as ControlInterval);
   const clients = clientsSnapshot.docs
     .map((document) => ({ ...(document.data() as Client), id: document.id }))
     .filter((client) => client.isActive !== false && Array.isArray(client.folderPaths));
@@ -321,16 +351,21 @@ export async function ingestActivityBatch(
       if (!isCountableActiveSample(event)) {
         continue;
       }
-      const dateKey = extractDateKey(event.capturedAtUtc);
-      const classification = classifySample(event, clients, processes);
+      const countableDuration = durationOutsideControlIntervals(event, controlIntervals);
+      if (countableDuration <= 0) continue;
+      const effectiveEvent = countableDuration === event.durationSeconds
+        ? event
+        : { ...event, durationSeconds: countableDuration };
+      const dateKey = extractDateKey(effectiveEvent.capturedAtUtc);
+      const classification = classifySample(effectiveEvent, clients, processes);
       const blockId = [authenticatedUid, dateKey, classification.clientId ?? 'unclassified', classification.processId ?? 'unclassified']
         .map(sanitizeDocKey)
         .join('_');
       const group = eventsByBlockId.get(blockId);
       if (group) {
-        group.events.push(event);
+        group.events.push(effectiveEvent);
       } else {
-        eventsByBlockId.set(blockId, { dateKey, classification, events: [event] });
+        eventsByBlockId.set(blockId, { dateKey, classification, events: [effectiveEvent] });
       }
     }
 

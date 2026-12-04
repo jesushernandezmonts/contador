@@ -29,8 +29,10 @@ internal sealed class MacActivityCapture : IActivityCapture
     private DateTimeOffset _lastDiskFlush = DateTimeOffset.UtcNow;
     private DateTimeOffset _idleStarted;
     private DateTimeOffset _pausedAt;
+    private DateTimeOffset _remotePausedAt;
     private bool _idle;
     private bool _locked;
+    private bool _remotePaused;
 
     public string SessionId => _sessionId;
 
@@ -64,13 +66,15 @@ internal sealed class MacActivityCapture : IActivityCapture
     private void Tick()
     {
         var now = DateTimeOffset.UtcNow;
+        var remotePause = _uploader.GetRemotePauseAsync().GetAwaiter().GetResult();
+        if (remotePause.HasValue && remotePause.Value != _remotePaused) ApplyRemotePause(remotePause.Value, now);
         var screenLocked = IsScreenLocked();
         if (screenLocked != _locked)
         {
             HandleLockChange(screenLocked, now);
             return;
         }
-        if (_locked) return;
+        if (_locked || _remotePaused) return;
 
         var idleSeconds = GetIdleSeconds();
         var showIdleReturn = false;
@@ -171,7 +175,7 @@ internal sealed class MacActivityCapture : IActivityCapture
         var changed = false;
         lock (_gate)
         {
-            if (_locked || _idle) return;
+            if (_locked || _remotePaused || _idle) return;
             if (_current is { } current &&
                 current.ProcessName == snapshot.ProcessName &&
                 current.WindowTitle == snapshot.WindowTitle &&
@@ -190,6 +194,26 @@ internal sealed class MacActivityCapture : IActivityCapture
             _lastDiskFlush = now;
             _uploader.FlushAsync().GetAwaiter().GetResult();
         }
+    }
+
+    private void ApplyRemotePause(bool paused, DateTimeOffset now)
+    {
+        var elapsed = 0;
+        lock (_gate)
+        {
+            if (_remotePaused == paused) return;
+            if (paused)
+            {
+                FinalizeCurrentLocked(now);
+                _remotePausedAt = now;
+            }
+            else elapsed = (int)Math.Clamp((now - _remotePausedAt).TotalSeconds, 0, int.MaxValue);
+            _remotePaused = paused;
+        }
+        FlushRamAsync().GetAwaiter().GetResult();
+        _lastDiskFlush = now;
+        _uploader.FlushAsync().GetAwaiter().GetResult();
+        if (!paused && !_locked && !_idle) ShowReturnPopup(elapsed, "pausa de WhatsApp");
     }
 
     private ActivityEvent NewEvent(ActivityEventType type, DateTimeOffset at, string? process, string title,

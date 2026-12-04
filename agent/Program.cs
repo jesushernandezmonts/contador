@@ -137,8 +137,12 @@ internal sealed class OutboxStore : IAsyncDisposable
 internal sealed class Uploader(OutboxStore store, AgentConfig config)
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly HttpClient _controlHttp = new() { Timeout = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _sync = new(1, 1);
     private long _retryAfterUtcTicks;
+    private long _controlPollAfterUtcTicks;
+    private int? _remotePaused;
+    private readonly SemaphoreSlim _controlPoll = new(1, 1);
     private int _failures;
     public async Task FlushAsync()
     {
@@ -166,6 +170,40 @@ internal sealed class Uploader(OutboxStore store, AgentConfig config)
         finally { _sync.Release(); }
     }
     private void ScheduleRetry() { var seconds=Math.Min(30,1 << Math.Min(_failures,5)); _failures++; Interlocked.Exchange(ref _retryAfterUtcTicks,DateTimeOffset.UtcNow.AddSeconds(seconds).UtcDateTime.Ticks); }
+
+    public async Task<bool?> GetRemotePauseAsync()
+    {
+        if (string.IsNullOrWhiteSpace(config.FirebaseAuthToken)) return null;
+        if (Interlocked.Read(ref _controlPollAfterUtcTicks) > DateTimeOffset.UtcNow.UtcDateTime.Ticks)
+            return _remotePaused is int cached ? cached == 1 : null;
+        if (!await _controlPoll.WaitAsync(0)) return _remotePaused is int pending ? pending == 1 : null;
+        try
+        {
+            var controlUrl = config.SyncUrl.Replace("/ingestActivityEvents", "/getAgentControl", StringComparison.OrdinalIgnoreCase);
+            if (controlUrl == config.SyncUrl) return null;
+            using var request = new HttpRequestMessage(HttpMethod.Post, controlUrl) { Content = new StringContent("{\"data\":{}}", Encoding.UTF8, "application/json") };
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", config.FirebaseAuthToken);
+            using var response = await _controlHttp.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                Interlocked.Exchange(ref _controlPollAfterUtcTicks, DateTimeOffset.UtcNow.AddSeconds(5).UtcDateTime.Ticks);
+                return _remotePaused is int previous ? previous == 1 : null;
+            }
+            using var document = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            if (!document.RootElement.TryGetProperty("result", out var result) ||
+                !result.TryGetProperty("paused", out var paused) ||
+                (paused.ValueKind != System.Text.Json.JsonValueKind.True && paused.ValueKind != System.Text.Json.JsonValueKind.False)) return null;
+            _remotePaused = paused.GetBoolean() ? 1 : 0;
+            Interlocked.Exchange(ref _controlPollAfterUtcTicks, DateTimeOffset.UtcNow.AddSeconds(5).UtcDateTime.Ticks);
+            return _remotePaused == 1;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or System.Text.Json.JsonException)
+        {
+            Interlocked.Exchange(ref _controlPollAfterUtcTicks, DateTimeOffset.UtcNow.AddSeconds(5).UtcDateTime.Ticks);
+            return _remotePaused is int previous ? previous == 1 : null;
+        }
+        finally { _controlPoll.Release(); }
+    }
 }
 
 internal interface IActivityCapture : IDisposable
@@ -185,7 +223,7 @@ internal sealed class ActivityCapture : IActivityCapture
     private readonly Thread _messageThread; private readonly Timer _timer; private readonly WinEventDelegate _callback;
     private readonly object _stateLock = new(); private readonly List<ActivityEvent> _ram = new();
     private volatile bool _running = true; private IntPtr _hook; private ActivityEvent? _current;
-    private DateTimeOffset _lastSample, _lastDiskFlush, _idleStarted, _pausedAt; private bool _idle, _paused, _showingPopup; private RdpSessionState _session = RdpSessionState.Active;
+    private DateTimeOffset _lastSample, _lastDiskFlush, _idleStarted, _pausedAt, _remotePausedAt; private bool _idle, _paused, _remotePaused, _showingPopup; private RdpSessionState _session = RdpSessionState.Active;
     private uint _messageThreadId;
     private readonly string _sessionId = $"{Environment.MachineName}:{Process.GetCurrentProcess().SessionId}";
     public string SessionId => _sessionId;
@@ -224,7 +262,7 @@ internal sealed class ActivityCapture : IActivityCapture
             var process=Path.GetFileName(path.ToString()); var metadata=_urlReader.Read(hwnd,process); var url=metadata.BrowserUrl; var now=DateTimeOffset.UtcNow;
             lock(_stateLock)
             {
-                if(_paused||_idle||_showingPopup)return;
+                if(_paused||_remotePaused||_idle||_showingPopup)return;
                 if(_current is { } c && c.ProcessName==process && c.WindowTitle==title.ToString() && c.BrowserUrl==url && c.FilePath==metadata.FilePath)return;
                 var changed=_current is not null;
                 FinalizeCurrentLocked(now); _current=NewEvent(ActivityEventType.ActivitySample,now,process,title.ToString(),url,0,false,0,metadata.FilePath); _lastSample=now;
@@ -241,11 +279,13 @@ internal sealed class ActivityCapture : IActivityCapture
     private async Task TickAsync()
     {
         var flush=false; var resumed=false; var resumedIdleSeconds=0; var now=DateTimeOffset.UtcNow;
+        var remotePause = await _uploader.GetRemotePauseAsync();
+        if (remotePause.HasValue && remotePause.Value != _remotePaused) await ApplyRemotePauseAsync(remotePause.Value, now);
         if(!GetLastInputInfo(out var info))return;
         var idleSeconds=(int)Math.Min(int.MaxValue,unchecked((uint)Environment.TickCount-info.LastInputTick)/1000);
         lock(_stateLock)
         {
-            if(_paused||_showingPopup)return;
+            if(_paused||_remotePaused||_showingPopup)return;
             if(!_idle && idleSeconds>=_config.IdleThresholdSeconds)
             {
                 FinalizeCurrentLocked(now); _idle=true; _idleStarted=now.AddSeconds(-idleSeconds);
@@ -273,6 +313,21 @@ internal sealed class ActivityCapture : IActivityCapture
         if(flush){await FlushRamAsync();_lastDiskFlush=now;}
         await _uploader.FlushAsync();
         if(resumed)ShowReturnPopup(resumedIdleSeconds,"inactividad");
+    }
+    private async Task ApplyRemotePauseAsync(bool paused, DateTimeOffset now)
+    {
+        var elapsed = 0;
+        lock (_stateLock)
+        {
+            if (_remotePaused == paused) return;
+            if (paused) { FinalizeCurrentLocked(now); _remotePausedAt = now; }
+            else elapsed = (int)Math.Clamp((now - _remotePausedAt).TotalSeconds, 0, int.MaxValue);
+            _remotePaused = paused;
+        }
+        await FlushRamAsync();
+        _lastDiskFlush = now;
+        await _uploader.FlushAsync();
+        if (!paused && !_paused && !_idle) ShowReturnPopup(elapsed, "pausa de WhatsApp");
     }
     private void OnSessionChange(int reason)
     {

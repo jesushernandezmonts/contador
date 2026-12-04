@@ -7,6 +7,7 @@ import {
   PopupRetorno,
 } from './components';
 import type { IConciliacionService } from './models';
+import { emulatorConciliacionService, isFirebaseEmulatorMode } from './services/emulatorConciliacionService';
 import { mockConciliacionService } from './services/mockConciliacionService';
 import { isSoundEnabled, playSound, setSoundEnabled } from './utils/soundEffects';
 import './styles/app.css';
@@ -17,7 +18,8 @@ export interface AppProps {
   service?: IConciliacionService;
 }
 
-export function App({ service = mockConciliacionService }: AppProps) {
+export function App({ service }: AppProps) {
+  const activeService = service ?? (isFirebaseEmulatorMode ? emulatorConciliacionService : mockConciliacionService);
   const [tab, setTab] = useState<Tab>('bandeja');
   const [popupOpen, setPopupOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -34,8 +36,8 @@ export function App({ service = mockConciliacionService }: AppProps) {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-brand">
-          <h1>Contador · UI Aislada</h1>
-          <span className="badge-mock">Mock Local</span>
+          <h1>{isFirebaseEmulatorMode ? 'Contador · Bandeja conectada' : 'Contador · UI Aislada'}</h1>
+          <span className="badge-mock">{isFirebaseEmulatorMode ? 'Datos del agente' : 'Mock Local'}</span>
         </div>
 
         <nav className="nav-tabs" aria-label="Navegación principal">
@@ -89,16 +91,16 @@ export function App({ service = mockConciliacionService }: AppProps) {
       <main className="main-content">
         {tab === 'bandeja' && (
           <BandejaConciliacion
-            service={service}
+            service={activeService}
             refreshTrigger={refreshTrigger}
           />
         )}
-        {tab === 'clientes' && <ClientesPanel service={service} />}
-        {tab === 'admin' && <AdminPanel service={service} />}
+        {tab === 'clientes' && <ClientesPanel service={activeService} />}
+        {tab === 'admin' && <AdminPanel service={activeService} />}
       </main>
 
       <PopupRetorno
-        service={service}
+        service={activeService}
         open={popupOpen}
         onClose={() => setPopupOpen(false)}
         onResolved={() => setRefreshTrigger((n) => n + 1)}

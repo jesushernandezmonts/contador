@@ -26,6 +26,7 @@ export interface BloqueTiempo {
   tituloVentana?: string;
   appOrigen?: string;
   rutaDetectada?: string;
+  metodoClasificacion?: string;
   notas?: string;
   motivoUltimoAjuste?: string;
   historialAjustes?: AjusteTiempo[];

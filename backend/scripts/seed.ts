@@ -1,6 +1,8 @@
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
   type AppUser,
   type Client,
@@ -119,7 +121,7 @@ async function seed(): Promise<void> {
       legalName: 'Comercializadora Alfa Demo SA de CV',
       rfc: 'CAD010101AAA',
       isActive: true,
-      folderPaths: ['Z:\\Despacho\\Clientes\\DEMO_ALFA'],
+      folderPaths: ['Z:\\Clientes\\DEMO_ALFA', join(homedir(), 'Clients', 'DEMO_ALFA')],
       aspelCompanyCodes: ['Empresa 01', '01 - ALFA'],
       portalIdentifiers: ['CAD010101AAA'],
       aliases: ['Alfa', 'CAD', 'Comercializadora Alfa'],
@@ -229,7 +231,7 @@ async function seed(): Promise<void> {
         {
           processName: 'EXCEL.EXE',
           windowTitle: 'Prenomina_Alfa_Q1.xlsx - Excel',
-          filePath: 'Z:\\Despacho\\Clientes\\DEMO_ALFA\\Prenomina_Alfa_Q1.xlsx',
+          filePath: 'Z:\\Clientes\\DEMO_ALFA\\Prenomina_Alfa_Q1.xlsx',
           browserUrl: null,
           durationSeconds: 1200,
         },

@@ -5,5 +5,7 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
+    include: ['src/**/*.test.{ts,tsx}', 'engine/**/*.test.ts'],
+    exclude: ['backend/**', 'node_modules/**'],
   },
 });

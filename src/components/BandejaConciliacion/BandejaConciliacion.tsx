@@ -28,6 +28,17 @@ import { FECHA_DEMO } from '../../services/mockConciliacionService';
 import { TimelineInteractiva } from './TimelineInteractiva';
 import { CronometroEnVivo } from './CronometroEnVivo';
 
+function fechaLocalDeNegocio(): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const value = (type: string) => parts.find((part) => part.type === type)?.value ?? '00';
+  return `${value('year')}-${value('month')}-${value('day')}`;
+}
+
 export interface BandejaConciliacionProps {
   service: IConciliacionService;
   fecha?: string;
@@ -50,7 +61,7 @@ const ESTADO_LABELS: Record<EstadoBloque, string> = {
 
 export function BandejaConciliacion({
   service,
-  fecha = FECHA_DEMO,
+  fecha = import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true' ? fechaLocalDeNegocio() : FECHA_DEMO,
   refreshTrigger = 0,
 }: BandejaConciliacionProps) {
   const [bloques, setBloques] = useState<BloqueTiempo[]>([]);
@@ -73,19 +84,30 @@ export function BandejaConciliacion({
   const [formError, setFormError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    const [b, c, p] = await Promise.all([
-      service.getBloques(fecha),
-      service.getClientes(),
-      service.getProcesos(),
-    ]);
-    setBloques(b);
-    setClientes(c);
-    setProcesos(p);
+    try {
+      const [b, c, p] = await Promise.all([
+        service.getBloques(fecha),
+        service.getClientes(),
+        service.getProcesos(),
+      ]);
+      setBloques(b);
+      setClientes(c);
+      setProcesos(p);
+      setErrorMsg(null);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'No se pudieron cargar los bloques.');
+    }
   }, [service, fecha]);
 
   useEffect(() => {
     void loadData();
   }, [loadData, refreshTrigger]);
+
+  useEffect(() => {
+    if (import.meta.env.VITE_USE_FIREBASE_EMULATOR !== 'true') return;
+    const pollId = window.setInterval(() => void loadData(), 5_000);
+    return () => window.clearInterval(pollId);
+  }, [loadData]);
 
   useEffect(() => {
     if (modal.type === 'none') return;
@@ -540,6 +562,15 @@ export function BandejaConciliacion({
                 {bloque.tituloVentana && (
                   <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
                     Ventana: <code>{bloque.tituloVentana}</code>
+                  </div>
+                )}
+
+                {bloque.rutaDetectada && (
+                  <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                    <strong>Ruta:</strong> <code>{bloque.rutaDetectada}</code>
+                    {bloque.metodoClasificacion === 'folder_path' && (
+                      <span> · Nivel 1 (ruta de carpeta)</span>
+                    )}
                   </div>
                 )}
 

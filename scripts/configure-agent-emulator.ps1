@@ -1,11 +1,15 @@
 param(
-  [string]$AgentPublishDir = (Join-Path $PSScriptRoot '..\agent\bin\Release\net8.0-windows\win-x64\publish'),
+  [string]$AgentPublishDir = (Join-Path $PSScriptRoot '..\agent\bin\Release\net8.0\win-x64\publish'),
   [string]$AuthEmulatorUrl = 'http://127.0.0.1:9099'
 )
 
 $ErrorActionPreference = 'Stop'
 $resolvedPublishDir = (Resolve-Path -LiteralPath $AgentPublishDir).Path
 $urlReader = Join-Path $resolvedPublishDir 'UrlReader\ProTime.UrlReader.exe'
+if (-not (Test-Path -LiteralPath $urlReader)) {
+  $legacyUrlReader = Join-Path $PSScriptRoot '..\agent\bin\Release\net8.0-windows\win-x64\publish\UrlReader\ProTime.UrlReader.exe'
+  if (Test-Path -LiteralPath $legacyUrlReader) { $urlReader = $legacyUrlReader }
+}
 if (-not (Test-Path -LiteralPath $urlReader)) {
   throw "No encuentro el auxiliar UI Automation en '$urlReader'. Publica primero agent/UrlReader/UrlReader.csproj."
 }

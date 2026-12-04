@@ -1,5 +1,6 @@
 import { HttpsError, onCall, onRequest, type CallableRequest } from 'firebase-functions/v2/https';
 import type { EventBatchIngestRequest } from '../../contracts/time-tracker.types';
+import type { DailyBlock } from '../../contracts/time-tracker.types';
 import { adminAuth, adminDb } from './config/firebase';
 import { DomainError, type DomainErrorCode } from './errors/DomainError';
 import { getAgentConfig } from './services/agentConfigService';
@@ -54,6 +55,19 @@ export const ingestActivityBatchFn = withAuthenticatedCall(
 
 export const getAgentConfigFn = withAuthenticatedCall((_uid, _data: Record<string, never>) =>
   getAgentConfig(adminDb),
+);
+
+export const getDailyBlocksFn = withAuthenticatedCall(
+  async (uid, data: { dateKey?: string }) => {
+    const dateKey = data?.dateKey;
+    if (dateKey && !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      throw new DomainError('invalid-argument', 'dateKey must use YYYY-MM-DD format.');
+    }
+    const snapshot = await adminDb.collection('dailyBlocks').where('userId', '==', uid).get();
+    return snapshot.docs
+      .map((document) => document.data() as DailyBlock)
+      .filter((block) => !dateKey || block.dateKey === dateKey);
+  },
 );
 
 export const confirmBlocksFn = withAuthenticatedCall((uid, data: ConfirmBlocksInput) =>
@@ -141,6 +155,7 @@ export {
   createManualBlockFn as createManualBlock,
   discardBlockFn as discardBlock,
   getAgentConfigFn as getAgentConfig,
+  getDailyBlocksFn as getDailyBlocks,
   ingestActivityBatchFn as ingestActivityBatch,
   mergeBlocksFn as mergeBlocks,
   reassignBlockFn as reassignBlock,

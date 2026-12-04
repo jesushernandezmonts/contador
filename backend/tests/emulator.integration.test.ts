@@ -138,6 +138,15 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
   });
 
   it('Test 1: ingestActivityBatch with the same batchId twice does not duplicate records', async () => {
+    await db.collection('clients').doc('client-path-demo').set({
+      name: 'Cliente Demo por Ruta',
+      isActive: true,
+      folderPaths: ['Z:\\Clientes\\Mock'],
+      aliases: [],
+      aspelCompanyCodes: [],
+      portalIdentifiers: [],
+    });
+
     const events: ActivityEvent[] = [
       {
         eventId: 'evt-rdp-1',
@@ -149,7 +158,7 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
         capturedAtUtc: '2026-12-03T16:00:00.000Z',
         durationSeconds: 120,
         processName: 'EXCEL.EXE',
-        windowTitle: 'Papel_Trabajo_Mock.xlsx - Excel',
+        windowTitle: 'Balanza_Papel_Trabajo_Mock.xlsx - Excel',
         filePath: 'Z:\\Clientes\\Mock\\Papel_Trabajo_Mock.xlsx',
         browserUrl: null,
         browserTabTitle: null,
@@ -203,10 +212,15 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
     expect(storedEvents.size).toBe(2);
 
     const storedBlocks = await db.collection('dailyBlocks').get();
-    expect(storedBlocks.size).toBe(1);
-    const block = storedBlocks.docs[0].data() as DailyBlock;
-    expect(block.totalSeconds).toBe(300);
-    expect(block.sourceEventIds).toHaveLength(2);
+    expect(storedBlocks.size).toBe(2);
+    const blocks = storedBlocks.docs.map((document) => document.data() as DailyBlock);
+    expect(blocks.reduce((sum, block) => sum + block.totalSeconds, 0)).toBe(300);
+    const pathClassifiedBlock = blocks.find((block) => block.classificationMethod === 'folder_path');
+    expect(pathClassifiedBlock?.clientId).toBe('client-path-demo');
+    expect(pathClassifiedBlock?.processId).toBe('contabilidad');
+    expect(pathClassifiedBlock?.evidenceItems[0].filePath).toBe(
+      'Z:\\Clientes\\Mock\\Papel_Trabajo_Mock.xlsx',
+    );
   });
 
   it('Test 2: mergeBlocks sums exact durations and combines toolsUsed', async () => {
@@ -451,5 +465,16 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
 
     const eventsSnap = await db.collection('activityEvents').get();
     expect(eventsSnap.size).toBe(1);
+
+    const inboxRes = await callFunction<{ dateKey: string }, DailyBlock[]>(
+      'getDailyBlocks',
+      userSession.idToken,
+      { dateKey: '2026-12-03' },
+    );
+    expect(inboxRes.ok).toBe(true);
+    expect(inboxRes.result).toHaveLength(1);
+    expect(inboxRes.result?.[0].evidenceItems[0].windowTitle).toBe(
+      'Empresa 01 - Comercializadora Alfa Demo',
+    );
   });
 });

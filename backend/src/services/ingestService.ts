@@ -3,13 +3,31 @@ import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type {
   ActivityEvent,
   BlockEvidenceItem,
+  Client,
   DailyBlock,
   EventBatchIngestRequest,
   EventBatchIngestResponse,
+  ProcessCatalogItem,
 } from '../../../contracts/time-tracker.types';
 import { DomainError } from '../errors/DomainError';
+import { DEFAULT_PROCESS_CATALOG } from '../config/defaultProcessCatalog';
 
 const MAX_BATCH_EVENTS = 250;
+
+interface SampleClassification {
+  clientId: string | null;
+  clientName: string;
+  processId: string | null;
+  processName: string;
+  method: DailyBlock['classificationMethod'];
+  confidence: number;
+}
+
+interface BlockEventGroup {
+  dateKey: string;
+  classification: SampleClassification;
+  events: ActivityEvent[];
+}
 
 function sanitizeDocKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -31,15 +49,58 @@ function buildDeterministicBatchId(uid: string, payload: EventBatchIngestRequest
 }
 
 function extractDateKey(capturedAtUtc: string): string {
-  const isoDate = capturedAtUtc.slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
-    return isoDate;
-  }
   const parsed = new Date(capturedAtUtc);
   if (Number.isNaN(parsed.getTime())) {
     throw new DomainError('invalid-argument', `Invalid capturedAtUtc timestamp: '${capturedAtUtc}'.`);
   }
-  return parsed.toISOString().slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(parsed);
+  const value = (type: string) => parts.find((part) => part.type === type)?.value ?? '00';
+  return `${value('year')}-${value('month')}-${value('day')}`;
+}
+
+function activityStartAtUtc(event: ActivityEvent): string {
+  return new Date(Date.parse(event.capturedAtUtc) - event.durationSeconds * 1000).toISOString();
+}
+
+function normalizeWindowsPath(value: string): string {
+  return value.trim().replaceAll('/', '\\').replace(/\\+$/, '').toLocaleLowerCase('en-US');
+}
+
+function classifySample(
+  event: ActivityEvent,
+  clients: Client[],
+  processes: ProcessCatalogItem[],
+): SampleClassification {
+  const filePath = event.filePath ? normalizeWindowsPath(event.filePath) : '';
+  const client = filePath
+    ? clients.find((item) => (item.folderPaths ?? []).some((folder) => {
+        const root = normalizeWindowsPath(folder);
+        return filePath === root || filePath.startsWith(`${root}\\`);
+      }))
+    : undefined;
+  const appText = `${event.processName ?? ''} ${event.windowTitle}`.toLocaleLowerCase('en-US');
+  const urlText = `${event.browserUrl ?? ''} ${event.browserTabTitle ?? ''}`.toLocaleLowerCase('en-US');
+  const process = processes.find((item) =>
+    (item.processNames ?? []).some((name) => appText.includes(name.toLocaleLowerCase('en-US'))) ||
+    (item.urlPatterns ?? []).some((pattern) => urlText.includes(pattern.toLocaleLowerCase('en-US'))) ||
+    (item.titleKeywords ?? []).some((keyword) =>
+      appText.includes(keyword.toLocaleLowerCase('en-US')) || urlText.includes(keyword.toLocaleLowerCase('en-US')),
+    ),
+  );
+
+  return {
+    clientId: client?.id ?? null,
+    clientName: client?.name ?? 'Sin clasificar',
+    processId: process?.id ?? null,
+    processName: process?.name ?? 'Sin clasificar',
+    method: client ? 'folder_path' : 'unclassified',
+    confidence: client ? 1 : 0,
+  };
 }
 
 function isCountableActiveSample(event: ActivityEvent): boolean {
@@ -91,18 +152,19 @@ function buildUpdatedDailyBlock(
   uid: string,
   dateKey: string,
   events: ActivityEvent[],
+  classification: SampleClassification,
   nowIso: string,
 ): DailyBlock {
   const base: DailyBlock = existing ?? {
     id: blockId,
     userId: uid,
     dateKey,
-    clientId: null,
-    clientName: 'Sin clasificar',
-    processId: null,
-    processName: 'Sin clasificar',
-    classificationMethod: 'unclassified',
-    classificationConfidence: 0,
+    clientId: classification.clientId,
+    clientName: classification.clientName,
+    processId: classification.processId,
+    processName: classification.processName,
+    classificationMethod: classification.method,
+    classificationConfidence: classification.confidence,
     origin: 'automatic',
     status: 'pending',
     totalSeconds: 0,
@@ -115,7 +177,7 @@ function buildUpdatedDailyBlock(
     sourceEventIds: [],
     mergedFromBlockIds: [],
     splitFromBlockId: null,
-    firstActivityAtUtc: events[0].capturedAtUtc,
+    firstActivityAtUtc: activityStartAtUtc(events[0]),
     lastActivityAtUtc: events[0].capturedAtUtc,
     confirmedAtUtc: null,
     confirmedByUserId: null,
@@ -141,8 +203,9 @@ function buildUpdatedDailyBlock(
     }
     evidence = mergeEvidenceItem(evidence, event);
 
-    if (event.capturedAtUtc < firstAt) {
-      firstAt = event.capturedAtUtc;
+    const activityStart = activityStartAtUtc(event);
+    if (activityStart < firstAt) {
+      firstAt = activityStart;
     }
     if (event.capturedAtUtc > lastAt) {
       lastAt = event.capturedAtUtc;
@@ -196,6 +259,17 @@ export async function ingestActivityBatch(
   const batchId = buildDeterministicBatchId(authenticatedUid, payload);
   const batchRef = db.collection('ingestBatches').doc(`${authenticatedUid}_${batchId}`);
   const nowIso = new Date().toISOString();
+  const [clientsSnapshot, processesSnapshot] = await Promise.all([
+    db.collection('clients').get(),
+    db.collection('processCatalog').get(),
+  ]);
+  const clients = clientsSnapshot.docs
+    .map((document) => ({ ...(document.data() as Client), id: document.id }))
+    .filter((client) => client.isActive !== false && Array.isArray(client.folderPaths));
+  const storedProcesses = processesSnapshot.docs
+    .map((document) => ({ ...(document.data() as ProcessCatalogItem), id: document.id }))
+    .filter((process) => process.isActive !== false);
+  const processes = storedProcesses.length > 0 ? storedProcesses : DEFAULT_PROCESS_CATALOG;
 
   return db.runTransaction(async (tx: Transaction) => {
     const batchSnap = await tx.get(batchRef);
@@ -242,18 +316,21 @@ export async function ingestActivityBatch(
       }
     }
 
-    const eventsByBlockId = new Map<string, { dateKey: string; events: ActivityEvent[] }>();
+    const eventsByBlockId = new Map<string, BlockEventGroup>();
     for (const event of newEvents) {
       if (!isCountableActiveSample(event)) {
         continue;
       }
       const dateKey = extractDateKey(event.capturedAtUtc);
-      const blockId = `${authenticatedUid}_${dateKey}_unclassified_unclassified`;
+      const classification = classifySample(event, clients, processes);
+      const blockId = [authenticatedUid, dateKey, classification.clientId ?? 'unclassified', classification.processId ?? 'unclassified']
+        .map(sanitizeDocKey)
+        .join('_');
       const group = eventsByBlockId.get(blockId);
       if (group) {
         group.events.push(event);
       } else {
-        eventsByBlockId.set(blockId, { dateKey, events: [event] });
+        eventsByBlockId.set(blockId, { dateKey, classification, events: [event] });
       }
     }
 
@@ -284,6 +361,7 @@ export async function ingestActivityBatch(
         authenticatedUid,
         group.dateKey,
         group.events,
+        group.classification,
         nowIso,
       );
       tx.set(blockRefs[i], updatedBlock);

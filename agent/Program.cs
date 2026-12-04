@@ -14,7 +14,7 @@ internal static class Program
 {
     private static async Task<int> Main()
     {
-        if (!OperatingSystem.IsWindows()) { Console.Error.WriteLine("Este agente requiere Windows."); return 2; }
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) { Console.Error.WriteLine("Este agente requiere Windows o macOS."); return 2; }
         try
         {
             var config = AgentConfig.Load();
@@ -22,11 +22,15 @@ internal static class Program
             await using var store = new OutboxStore(config.DatabasePath, key);
             CryptographicOperations.ZeroMemory(key);
             var uploader = new Uploader(store, config);
-            using var urlReader = new BrowserUrlReader(config.BrowserUrlReaderPath);
-            using var capture = new ActivityCapture(store, uploader, config, urlReader);
+            IActivityCapture capture = OperatingSystem.IsWindows()
+                ? new ActivityCapture(store, uploader, config, new BrowserUrlReader(config.BrowserUrlReaderPath))
+                : new MacActivityCapture(store, uploader, config);
+            using (capture)
+            {
             Console.WriteLine($"Agente iniciado para {config.UserId}; sesión {capture.SessionId}. Ctrl+C para cerrar.");
-            Console.CancelKeyPress += (_, e) => { e.Cancel = true; capture.Stop(); };
-            capture.Run();
+                Console.CancelKeyPress += (_, e) => { e.Cancel = true; capture.Stop(); };
+                capture.Run();
+            }
             await uploader.FlushAsync();
             return 0;
         }
@@ -38,10 +42,15 @@ internal sealed record AgentConfig(string UserId, string SyncUrl, string? Fireba
 {
     public static AgentConfig Load()
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProTime", "Agent");
+        var baseDir = OperatingSystem.IsMacOS()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support")
+            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var dir = Path.Combine(baseDir, "ProTime", "Agent");
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "config.json");
-        var defaults = new AgentConfig(Environment.UserName, "http://127.0.0.1:5001/demo-pro-time/us-central1/ingestActivityEvents", null,
+        var syncUrl = Environment.GetEnvironmentVariable("PROTIME_SYNC_URL")
+            ?? "http://127.0.0.1:5001/demo-timetracker/us-central1/ingestActivityEvents";
+        var defaults = new AgentConfig(Environment.UserName, syncUrl, null,
             TrackerLimits.DefaultIdleThresholdSeconds, TrackerLimits.DefaultSamplingIntervalSeconds, Path.Combine(dir, "outbox.sqlite"), Path.Combine(AppContext.BaseDirectory,"UrlReader","ProTime.UrlReader.exe"));
         if (!File.Exists(file)) File.WriteAllText(file, JsonSerializer.Serialize(defaults, AgentJsonContext.Default.AgentConfig));
         var config = JsonSerializer.Deserialize(File.ReadAllText(file), AgentJsonContext.Default.AgentConfig) ?? defaults;
@@ -59,6 +68,7 @@ internal static class DatabaseKey
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("ProTime.LocalAgent.SQLite.v1");
     public static byte[] LoadOrCreate(string path)
     {
+        if (OperatingSystem.IsMacOS()) return MacKeychain.LoadOrCreate(path);
         if (File.Exists(path)) return ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
         var key = RandomNumberGenerator.GetBytes(32);
         File.WriteAllBytes(path, ProtectedData.Protect(key, Entropy, DataProtectionScope.CurrentUser));
@@ -137,7 +147,10 @@ internal sealed class Uploader(OutboxStore store, AgentConfig config)
         try
         {
             var events = await store.ReadBatchAsync(); if (events.Count == 0) return;
-            var request = new EventBatchIngestRequest(config.UserId, Environment.MachineName, $"{Environment.MachineName}:{Process.GetCurrentProcess().SessionId}", events);
+            var sessionLabel = OperatingSystem.IsWindows()
+                ? $"{Environment.MachineName}:{Process.GetCurrentProcess().SessionId}"
+                : $"{Environment.MachineName}:macOS-console";
+            var request = new EventBatchIngestRequest(config.UserId, Environment.MachineName, sessionLabel, events);
             using var message = new HttpRequestMessage(HttpMethod.Post, config.SyncUrl) { Content = JsonContent.Create(request, AgentJsonContext.Default.EventBatchIngestRequest) };
             if (!string.IsNullOrWhiteSpace(config.FirebaseAuthToken)) message.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", config.FirebaseAuthToken);
             using var response = await _http.SendAsync(message);
@@ -155,7 +168,14 @@ internal sealed class Uploader(OutboxStore store, AgentConfig config)
     private void ScheduleRetry() { var seconds=Math.Min(30,1 << Math.Min(_failures,5)); _failures++; Interlocked.Exchange(ref _retryAfterUtcTicks,DateTimeOffset.UtcNow.AddSeconds(seconds).UtcDateTime.Ticks); }
 }
 
-internal sealed class ActivityCapture : IDisposable
+internal interface IActivityCapture : IDisposable
+{
+    string SessionId { get; }
+    void Run();
+    void Stop();
+}
+
+internal sealed class ActivityCapture : IActivityCapture
 {
     private const uint EventSystemForeground = 0x0003;
     private const int WmSessionChange = 0x02B1, WmQuit = 0x0012;
@@ -180,6 +200,7 @@ internal sealed class ActivityCapture : IDisposable
     {
         if (!_running) return; _running=false; _timer.Dispose();
         if (_messageThread.IsAlive && _messageThreadId != 0) PostThreadMessage(_messageThreadId,WmQuit,IntPtr.Zero,IntPtr.Zero);
+        if (_messageThread.IsAlive && Thread.CurrentThread != _messageThread) _messageThread.Join(TimeSpan.FromSeconds(5));
         FinalizeCurrent(); FlushRamAsync().GetAwaiter().GetResult();
     }
     private void MessageLoop()
@@ -200,13 +221,13 @@ internal sealed class ActivityCapture : IDisposable
             var title=new StringBuilder(1024); GetWindowText(hwnd,title,title.Capacity); GetWindowThreadProcessId(hwnd,out var pid);
             if(pid==0)return; using var p=Process.GetProcessById((int)pid); var path=new StringBuilder(4096); var size=path.Capacity;
             if(!QueryFullProcessImageName(p.Handle,0,path,ref size))return;
-            var process=Path.GetFileName(path.ToString()); var url=_urlReader.ReadUrl(hwnd,process); var now=DateTimeOffset.UtcNow;
+            var process=Path.GetFileName(path.ToString()); var metadata=_urlReader.Read(hwnd,process); var url=metadata.BrowserUrl; var now=DateTimeOffset.UtcNow;
             lock(_stateLock)
             {
                 if(_paused||_idle||_showingPopup)return;
-                if(_current is { } c && c.ProcessName==process && c.WindowTitle==title.ToString() && c.BrowserUrl==url)return;
+                if(_current is { } c && c.ProcessName==process && c.WindowTitle==title.ToString() && c.BrowserUrl==url && c.FilePath==metadata.FilePath)return;
                 var changed=_current is not null;
-                FinalizeCurrentLocked(now); _current=NewEvent(ActivityEventType.ActivitySample,now,process,title.ToString(),url,0,false,0); _lastSample=now;
+                FinalizeCurrentLocked(now); _current=NewEvent(ActivityEventType.ActivitySample,now,process,title.ToString(),url,0,false,0,metadata.FilePath); _lastSample=now;
                 if(changed){FlushRamAsync().GetAwaiter().GetResult(); _lastDiskFlush=now; _= _uploader.FlushAsync();}
             }
         }
@@ -272,8 +293,8 @@ internal sealed class ActivityCapture : IDisposable
         try { FlushRamAsync().GetAwaiter().GetResult(); _= _uploader.FlushAsync(); if(resumed){if(pausedSeconds>0)ShowReturnPopup(pausedSeconds,"bloqueo o desconexión RDP");else CaptureForegroundNow();} }
         catch(Exception ex) { Console.Error.WriteLine($"No se pudo guardar el cambio de sesión: {ex.Message}"); }
     }
-    private ActivityEvent NewEvent(ActivityEventType type,DateTimeOffset at,string? process,string title,string? url,int duration,bool isIdle,int idleSeconds) =>
-        new(Guid.NewGuid().ToString("N"),_config.UserId,_sessionId,Environment.MachineName,_session,type,at,duration,process,title,null,url,url is null?null:title,idleSeconds,isIdle);
+    private ActivityEvent NewEvent(ActivityEventType type,DateTimeOffset at,string? process,string title,string? url,int duration,bool isIdle,int idleSeconds,string? filePath=null) =>
+        new(Guid.NewGuid().ToString("N"),_config.UserId,_sessionId,Environment.MachineName,_session,type,at,duration,process,title,filePath,url,url is null?null:title,idleSeconds,isIdle);
     private void FinalizeCurrent() { lock(_stateLock) FinalizeCurrentLocked(DateTimeOffset.UtcNow); }
     private void CaptureForegroundNow() => OnForeground(IntPtr.Zero,EventSystemForeground,GetForegroundWindow(),0,0,0,0);
     private void ShowReturnPopup(int elapsedSeconds,string reason)
@@ -295,7 +316,7 @@ internal sealed class ActivityCapture : IDisposable
         ActivityEvent[] batch; lock(_stateLock){if(_ram.Count==0)return;batch=_ram.ToArray();_ram.Clear();}
         try{await _store.EnqueueAsync(batch);}catch{lock(_stateLock)_ram.InsertRange(0,batch);throw;}
     }
-    public void Dispose()=>Stop();
+    public void Dispose() { Stop(); _urlReader.Dispose(); }
 
     [StructLayout(LayoutKind.Sequential)] private struct LastInputInfo { public uint Size; public uint LastInputTick; }
     [StructLayout(LayoutKind.Sequential)] private struct NativeMessage { public IntPtr Hwnd; public uint Message; public IntPtr WParam,LParam; public uint Time; public int X,Y; }

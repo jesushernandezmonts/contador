@@ -72,6 +72,7 @@ async function setup() {
       completedAt: 0,
       completedBy: '',
       completionHistory: [],
+      statusHistory: [],
       comments: [],
       subtasks: [
         {
@@ -112,7 +113,14 @@ test('Seguridad de tareas', async (t) => {
   await t.test('Permitir cambiar estado de tarea asignada', async () => {
     await assertSucceeds(
       updateDoc(doc(operator, taskPath), {
-        status: 'IN_PROGRESS'
+        status: 'IN_PROGRESS',
+        statusHistory: [
+          {
+            from: 'PENDING',
+            to: 'IN_PROGRESS',
+            userId: 'operador1'
+          }
+        ]
       })
     )
   })
@@ -125,6 +133,18 @@ test('Seguridad de tareas', async (t) => {
         status: 'COMPLETED',
         completedAt: now,
         completedBy: 'operador1',
+        statusHistory: [
+          {
+            from: 'PENDING',
+            to: 'IN_PROGRESS',
+            userId: 'operador1'
+          },
+          {
+            from: 'IN_PROGRESS',
+            to: 'COMPLETED',
+            userId: 'operador1'
+          }
+        ],
         completionHistory: [
           {
             userId: 'operador1',

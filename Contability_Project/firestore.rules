@@ -1,0 +1,638 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ==========================================
+    // FUNCIONES GENERALES
+    // ==========================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function myProfile() {
+      return get(
+        /databases/$(database)/documents/users/$(request.auth.uid)
+      ).data;
+    }
+
+    function myRole() {
+      return myProfile().role;
+    }
+
+    function isActive() {
+      return myProfile().active == true;
+    }
+
+    function hasAnyRole(roles) {
+      return isSignedIn()
+        && isActive()
+        && myRole() in roles;
+    }
+
+    // ==========================================
+    // USUARIOS
+    // ==========================================
+
+    match /users/{userId} {
+
+      allow read: if isSignedIn()
+        && (
+          request.auth.uid == userId ||
+          isActive()
+        );
+
+      allow create: if hasAnyRole(['SUPERUSER'])
+        || (
+          hasAnyRole(['ADMIN'])
+          && request.resource.data.role != 'SUPERUSER'
+        );
+
+      allow update: if (isSignedIn() && isActive() && request.auth.uid == userId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','phone','position','mustChangePassword'])
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['mustChangePassword'])
+                || request.resource.data.mustChangePassword == false))
+        || hasAnyRole(['SUPERUSER'])
+        || (hasAnyRole(['ADMIN'])
+            && resource.data.role != 'SUPERUSER'
+            && request.resource.data.role != 'SUPERUSER');
+
+
+      allow delete: if hasAnyRole(['SUPERUSER']);
+    }
+
+    // ==========================================
+    // CLIENTES
+    // ==========================================
+
+    match /clients/{clientId} {
+
+      allow read: if hasAnyRole([
+        'OPERATOR',
+        'SUPERVISOR',
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+
+      allow write: if hasAnyRole([
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+    }
+
+    // ==========================================
+    // PROYECTOS
+    // ==========================================
+
+    match /clients/{clientId}/fiscal/regime {
+      allow get: if hasAnyRole(['ADMIN','SUPERUSER']);
+      allow create, update: if hasAnyRole(['ADMIN','SUPERUSER'])
+        && getAfter(/databases/$(database)/documents/clients/$(clientId)).data.hasFiscalFile == true
+        && request.resource.data.keys().hasOnly(['filename','mime','content','updatedAt'])
+        && request.resource.data.filename is string && request.resource.data.filename.size() > 0
+        && request.resource.data.filename.size() <= 255
+        && request.resource.data.mime in ['application/pdf','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
+        && request.resource.data.content is bytes && request.resource.data.content.size() > 0
+        && request.resource.data.content.size() <= 921600 && request.resource.data.updatedAt == request.time;
+    }
+
+    match /projects/{projectId} {
+
+      allow read: if hasAnyRole([
+        'OPERATOR',
+        'SUPERVISOR',
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+
+      allow write: if hasAnyRole([
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+    }
+
+    // ==========================================
+    // TAREAS
+    // ==========================================
+
+    match /tasks/{taskId} {
+
+      function isAssignedOperator() {
+        return hasAnyRole(['OPERATOR'])
+          && resource.data.assignedUserId == request.auth.uid;
+      }
+
+      function operatorAllowedFields() {
+        return request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'status',
+            'completedAt',
+            'completedBy',
+            'completionHistory',
+            'statusHistory',
+            'comments',
+            'subtasks'
+          ]);
+      }
+
+      function validOperatorStatus() {
+        return request.resource.data.status in [
+          'PENDING',
+          'IN_PROGRESS',
+          'COMPLETED'
+        ]
+        && (
+          !request.resource.data.diff(resource.data)
+            .affectedKeys()
+            .hasAny([
+              'status',
+              'completedAt',
+              'completedBy',
+              'completionHistory'
+            ])
+          || (
+            request.resource.data.status == 'COMPLETED'
+            && request.resource.data.completedBy == request.auth.uid
+          )
+          || (
+            request.resource.data.status != 'COMPLETED'
+            && request.resource.data.completedBy == ''
+            && request.resource.data.completedAt == 0
+          )
+        );
+      }
+
+      function validOperatorComments() {
+        return !request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasAny(['comments'])
+          || (
+            request.resource.data.comments is list
+            && resource.data.comments is list
+            && request.resource.data.comments.size()
+              == resource.data.comments.size() + 1
+            && request.resource.data.comments[
+              resource.data.comments.size()
+            ].userId == request.auth.uid
+            && request.resource.data.comments[
+              resource.data.comments.size()
+            ].id is string
+            && request.resource.data.comments[
+              resource.data.comments.size()
+            ].text is string
+          );
+      }
+
+      // HU-22: si cambia el estado, se debe agregar exactamente UNA entrada
+      // al historial, a nombre del propio operador, con el estado real
+      // anterior y el nuevo. No se puede borrar ni reescribir el historial.
+      function validOperatorStatusHistory() {
+        return !request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasAny(['status', 'statusHistory'])
+          || (
+            request.resource.data.status != resource.data.status
+            && request.resource.data.statusHistory is list
+            && request.resource.data.statusHistory.size()
+              == resource.data.get('statusHistory', []).size() + 1
+            && request.resource.data.statusHistory[
+              request.resource.data.statusHistory.size() - 1
+            ].userId == request.auth.uid
+            && request.resource.data.statusHistory[
+              request.resource.data.statusHistory.size() - 1
+            ].from == resource.data.status
+            && request.resource.data.statusHistory[
+              request.resource.data.statusHistory.size() - 1
+            ].to == request.resource.data.status
+          );
+      }
+
+      function validOperatorSubtasks() {
+        return !request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasAny(['subtasks'])
+          || request.resource.data.subtasks is list;
+      }
+
+      allow read: if hasAnyRole([
+        'OPERATOR',
+        'SUPERVISOR',
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+
+      // Crear tareas.
+      allow create: if hasAnyRole([
+        'SUPERVISOR',
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+
+      // Editar tareas.
+      allow update: if hasAnyRole([
+        'SUPERVISOR',
+        'ADMIN',
+        'SUPERUSER'
+      ])
+      || (
+        isAssignedOperator()
+        && operatorAllowedFields()
+        && validOperatorStatus()
+        && validOperatorComments()
+        && validOperatorStatusHistory()
+        && validOperatorSubtasks()
+      );
+
+      allow delete: if hasAnyRole([
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+    }
+
+    function reviewer() {
+      return hasAnyRole(['SUPERVISOR','ADMIN','SUPERUSER']);
+    }
+
+    function reportText(value, limit) {
+      return value is string && value.size() <= limit && value.matches('(?s).*[^[:space:]].*');
+    }
+
+    function validReportDetail(detail, source, userId) {
+      // En registros anteriores, el cliente puede venir del proyecto o elegirse en Reportes.
+      let clientId = source.get('clientId', null);
+      return detail is map && detail.keys().hasOnly([
+          'clientId', 'clientName', 'userId', 'responsibleName', 'activity', 'purpose', 'date'
+        ])
+        && reportText(detail.clientId, 1500) && (clientId == null || clientId == '' || detail.clientId == clientId)
+        && detail.userId == userId && reportText(detail.responsibleName, 300)
+        && reportText(detail.clientName, 300) && reportText(detail.activity, 1000) && reportText(detail.purpose, 1000)
+        && detail.date is string && detail.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function validManual(e) {
+      return e.keys().hasAll(['userId','clientId','projectId','taskId','description','type','status','startTime','endTime','duration'])
+        && e.keys().size() == 10
+        && e.userId == request.auth.uid && e.type == 'MANUAL' && e.status == 'STOPPED'
+        && e.clientId is string && e.projectId is string && e.taskId is string
+        && e.description is string && e.description.size() <= 1000
+        && e.startTime is int && e.endTime is int && e.startTime > 0
+        && e.endTime <= request.time.toMillis() && e.endTime > e.startTime
+        && e.duration is int && e.duration * 1000 == e.endTime - e.startTime;
+    }
+
+    function matchesApproval(id, entry) {
+      let req = getAfter(/databases/$(database)/documents/lateTimeRequests/$(id)).data;
+      return req.status == 'APPROVED' && req.reviewedAt == request.time
+        && req.reviewedBy == request.auth.uid && req.entry.userId != request.auth.uid
+        && entry.authorizationId == id && entry.diff(req.entry).affectedKeys().hasOnly(['authorizationId']);
+    }
+
+    match /lateTimeRequests/{id} {
+      allow read: if reviewer() || (isSignedIn() && isActive() && resource.data.entry.userId == request.auth.uid);
+      allow create: if isSignedIn() && isActive()
+        && validManual(request.resource.data.entry)
+        && request.resource.data.status == 'PENDING' && request.resource.data.requestedAt == request.time
+        && ((request.resource.data.keys().hasOnly(['entry','kind','status','requestedAt'])
+             && request.resource.data.get('kind', '') == 'STANDARD')
+          || (request.resource.data.keys().hasOnly(['entry','reason','status','requestedAt'])
+              && request.resource.data.entry.description.matches('(?s).*[^[:space:]].*')
+              && request.resource.data.reason is string && request.resource.data.reason.size() <= 1000
+              && request.resource.data.reason.matches('(?s).*[^[:space:]].*')));
+      allow update: if reviewer() && resource.data.entry.userId != request.auth.uid
+        && resource.data.status == 'PENDING'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedBy','reviewedAt'])
+        && request.resource.data.reviewedBy == request.auth.uid && request.resource.data.reviewedAt == request.time
+        && (request.resource.data.status == 'REJECTED' ||
+          (request.resource.data.status == 'APPROVED'
+           && !exists(/databases/$(database)/documents/timeEntries/$(id))
+           && getAfter(/databases/$(database)/documents/timeEntries/$(id)).data.authorizationId == id));
+    }
+
+    // El cronómetro usa milisegundos del navegador. Admitir un pequeño desfase de reloj.
+    function nearNow(ms) {
+      return ms is int && ms >= request.time.toMillis() - 60000 && ms <= request.time.toMillis() + 60000;
+    }
+
+    function timerTransition(old, next) {
+      let finishing = next.status == 'STOPPED' && nearNow(next.endTime);
+      let pausing = next.status == 'PAUSED' && next.endTime == null;
+      return next.diff(old).affectedKeys().hasOnly(['startTime','endTime','duration','status'])
+        && ((old.status == 'PAUSED' && next.status == 'RUNNING' && nearNow(next.startTime)
+             && next.duration == old.duration && next.endTime == null)
+          || (next.startTime == null && (finishing || pausing)
+              && ((old.status == 'PAUSED' && finishing && next.duration == old.duration)
+                || (old.status == 'RUNNING' && next.duration is int && next.duration >= old.duration
+                    && (next.duration - old.duration) * 1000 <= request.time.toMillis() - old.startTime + 60000))));
+    }
+
+    match /timeEntries/{entryId} {
+      // Reportes puede documentar un registro finalizado sin alterar sus horas ni su autorización.
+      allow update: if reviewer() && resource.data.status == 'STOPPED'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reportDetail'])
+        && validReportDetail(request.resource.data.reportDetail, resource.data, resource.data.userId);
+      allow read: if reviewer() || (isSignedIn() && isActive() && resource.data.userId == request.auth.uid);
+      allow create: if (isSignedIn() && isActive() && request.resource.data.userId == request.auth.uid
+          && request.resource.data.type == 'TIMER' && request.resource.data.status == 'RUNNING'
+          && nearNow(request.resource.data.startTime) && request.resource.data.endTime == null
+          && request.resource.data.duration == 0 && !('authorizationId' in request.resource.data)
+          && !('reportDetail' in request.resource.data))
+        || (reviewer() && matchesApproval(entryId, request.resource.data));
+      allow update: if isSignedIn() && isActive() && resource.data.userId == request.auth.uid
+        && resource.data.type == 'TIMER' && timerTransition(resource.data, request.resource.data);
+      allow delete: if !('authorizationId' in resource.data) && (reviewer()
+        || (isSignedIn() && isActive() && resource.data.userId == request.auth.uid));
+    }
+
+    // ==========================================
+    // HU-48: TARIFAS POR CLIENTE Y PERIODO
+    // ==========================================
+
+    function validRate(r) {
+      return r.keys().hasOnly(['clientId','hourlyRate','validFrom','validTo','createdAt','createdBy'])
+        && r.keys().hasAll(['clientId','hourlyRate','validFrom','validTo','createdAt','createdBy'])
+        && r.clientId is string && r.clientId.size() > 0
+        && r.hourlyRate is number && r.hourlyRate > 0 && r.hourlyRate <= 100000
+        && r.validFrom is string && r.validFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && r.validTo is string && (r.validTo == '' || (r.validTo.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && r.validTo >= r.validFrom))
+        && r.createdBy == request.auth.uid;
+    }
+
+    // Supervisor/Admin leen las tarifas para calcular el cobro estimado.
+    // Solo Admin/Superusuario las crean o borran. No se editan: se borran y se vuelven a crear.
+    match /clientRates/{rateId} {
+      allow read: if reviewer();
+      allow create: if hasAnyRole(['ADMIN','SUPERUSER']) && validRate(request.resource.data);
+      allow update: if false;
+      allow delete: if hasAnyRole(['ADMIN','SUPERUSER']);
+    }
+
+    // ==========================================
+    // HU-49: COSTO POR HORA DE CADA COLABORADOR (dato sensible)
+    // Solo Administrador y Superusuario lo leen o lo escriben.
+    // ==========================================
+
+    match /userCosts/{userId} {
+      allow read: if hasAnyRole(['ADMIN','SUPERUSER']);
+      allow create, update: if hasAnyRole(['ADMIN','SUPERUSER'])
+        && request.resource.data.keys().hasOnly(['hourlyCost','updatedAt','updatedBy'])
+        && request.resource.data.keys().hasAll(['hourlyCost','updatedAt','updatedBy'])
+        && request.resource.data.hourlyCost is number
+        && request.resource.data.hourlyCost >= 0 && request.resource.data.hourlyCost <= 100000
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if hasAnyRole(['ADMIN','SUPERUSER']);
+    }
+
+    // ==========================================
+    // OBLIGACIONES
+    // ==========================================
+
+    match /obligations/{obligationId} {
+
+      allow read: if hasAnyRole([
+        'OPERATOR',
+        'SUPERVISOR',
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+
+      allow create: if reviewer() && (!('reportDetail' in request.resource.data)
+        || validReportDetail(request.resource.data.reportDetail, request.resource.data, request.resource.data.assignedUserId));
+      allow delete: if reviewer();
+
+      allow update: if (reviewer() && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['reportDetail'])
+        || validReportDetail(request.resource.data.reportDetail, request.resource.data, request.resource.data.assignedUserId)))
+      || (
+        hasAnyRole(['OPERATOR'])
+        && resource.data.assignedUserId == request.auth.uid
+        && resource.data.status != 'DONE'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'completedAt', 'completedBy', 'completedByName', 'completionHistory'
+        ])
+        && (
+          (request.resource.data.status in ['PENDING', 'IN_PROGRESS', 'OVERDUE']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+          || (
+            request.resource.data.status == 'DONE'
+            && request.resource.data.completedBy == request.auth.uid
+            && request.resource.data.completedAt is int
+            && request.resource.data.completionHistory is list
+            && request.resource.data.completionHistory.size() ==
+              resource.data.get('completionHistory', []).size() + 1
+          )
+        )
+      );
+    }
+
+    // ==========================================
+    // NOTIFICACIONES
+    // ==========================================
+
+    match /notifications/{notificationId} {
+
+      // Solo el destinatario puede leerlas.
+      allow read: if isSignedIn()
+        && isActive()
+        && resource.data.userId == request.auth.uid;
+
+      // Notificaciones internas sin Cloud Functions. El actor queda autenticado
+      // y el recurso relacionado debe justificar el destinatario.
+      function validPayload() {
+        return request.resource.data.keys().hasOnly([
+          'userId', 'title', 'message', 'level', 'read', 'createdAt',
+          'kind', 'sourceId', 'actorId'
+        ])
+        && request.resource.data.keys().hasAll([
+          'userId', 'title', 'message', 'level', 'read', 'createdAt',
+          'kind', 'sourceId', 'actorId'
+        ])
+        && request.resource.data.userId is string
+        && request.resource.data.userId.size() > 0
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 180
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 500
+        && request.resource.data.sourceId is string
+        && request.resource.data.sourceId.size() > 0
+        && request.resource.data.level in ['INFO', 'WARNING', 'URGENT']
+        && request.resource.data.read == false
+        && request.resource.data.actorId == request.auth.uid
+        && request.resource.data.createdAt is int
+        && request.resource.data.createdAt <= request.time.toMillis() + 60000
+        && request.resource.data.createdAt >= request.time.toMillis() - 300000;
+      }
+
+      function taskNotificationAllowed() {
+        let task = get(/databases/$(database)/documents/tasks/$(request.resource.data.sourceId)).data;
+        return exists(/databases/$(database)/documents/tasks/$(request.resource.data.sourceId))
+          && (
+            (request.resource.data.kind == 'TASK_ASSIGNED'
+              && hasAnyRole(['SUPERVISOR', 'ADMIN', 'SUPERUSER'])
+              && task.assignedUserId == request.resource.data.userId
+              && task.assignedBy == request.auth.uid)
+            || (request.resource.data.kind == 'TASK_COMMENT'
+              && task.assignedUserId == request.resource.data.userId
+              && task.comments is list
+              && task.comments.size() > 0
+              && task.comments[task.comments.size() - 1].userId == request.auth.uid)
+            || (request.resource.data.kind == 'TASK_COMPLETED'
+              && task.status == 'COMPLETED'
+              && task.completedBy == request.auth.uid
+              && get(/databases/$(database)/documents/projects/$(task.projectId)).data.supervisorId == request.resource.data.userId)
+          );
+      }
+
+      function deadlineAllowed() {
+        return request.resource.data.userId == request.auth.uid
+          && (
+            (request.resource.data.kind == 'TASK_DEADLINE'
+              && exists(/databases/$(database)/documents/tasks/$(request.resource.data.sourceId))
+              && get(/databases/$(database)/documents/tasks/$(request.resource.data.sourceId)).data.assignedUserId == request.auth.uid
+              && get(/databases/$(database)/documents/tasks/$(request.resource.data.sourceId)).data.status != 'COMPLETED')
+            || (request.resource.data.kind == 'OBLIGATION_DEADLINE'
+              && exists(/databases/$(database)/documents/obligations/$(request.resource.data.sourceId))
+              && get(/databases/$(database)/documents/obligations/$(request.resource.data.sourceId)).data.assignedUserId == request.auth.uid
+              && get(/databases/$(database)/documents/obligations/$(request.resource.data.sourceId)).data.status != 'DONE')
+          );
+      }
+
+      allow create: if isSignedIn() && isActive() && validPayload()
+        && (
+          (request.resource.data.kind in ['TASK_ASSIGNED', 'TASK_COMMENT', 'TASK_COMPLETED'] && taskNotificationAllowed())
+          || (request.resource.data.kind in ['TASK_DEADLINE', 'OBLIGATION_DEADLINE'] && deadlineAllowed())
+        );
+
+      // Solo se permite marcarlas como leidas.
+      allow update: if isSignedIn()
+        && isActive()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(['read'])
+        && request.resource.data.read == true;
+
+      allow delete: if hasAnyRole([
+        'ADMIN',
+        'SUPERUSER'
+      ]);
+    }
+
+    // ===================================
+
+    // HU-41: CONFIGURACION DEL SEMAFORO
+    // ==========================================
+
+    match /settings/{settingId} {
+
+      // Todos los usuarios activos pueden consultar el semaforo.
+      allow read: if settingId == 'semaphore'
+        && hasAnyRole([
+          'OPERATOR',
+          'SUPERVISOR',
+          'ADMIN',
+          'SUPERUSER'
+        ]);
+
+      // Solo administradores pueden configurar los rangos.
+      allow create, update: if settingId == 'semaphore'
+        && hasAnyRole(['ADMIN', 'SUPERUSER'])
+        && request.resource.data.keys().hasOnly([
+          'redDays',
+          'yellowDays'
+        ])
+        && request.resource.data.keys().hasAll([
+          'redDays',
+          'yellowDays'
+        ])
+        && request.resource.data.redDays is int
+        && request.resource.data.yellowDays is int
+        && request.resource.data.redDays >= 0
+        && request.resource.data.redDays < request.resource.data.yellowDays
+        && request.resource.data.yellowDays <= 365;
+
+      // No se permite eliminar la configuracion.
+      allow delete: if false;
+    }
+
+    match /activities/{activityId} {
+      allow read, delete: if isSignedIn() && isActive() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isActive()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['userId','domain','title','startTime','endTime','duration','source','createdAt'])
+        && request.resource.data.domain is string && request.resource.data.domain.size() <= 255
+        && request.resource.data.title is string && request.resource.data.title.size() <= 500
+        && request.resource.data.startTime is number && request.resource.data.endTime is number
+        && request.resource.data.duration is number
+        && request.resource.data.source in ['chrome','desktop','google','microsoft'];
+      allow update: if isSignedIn() && isActive()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.keys().hasOnly(['userId','domain','title','startTime','endTime','duration','source','createdAt']);
+    }
+
+    // ==========================================
+    // TIME TRACKER V2
+    // ==========================================
+
+    function trackerReviewer() {
+      return hasAnyRole(['SUPERVISOR','ADMIN','SUPERUSER']);
+    }
+
+    function trackerOwner() {
+      return isSignedIn() && isActive()
+        && resource.data.userId == request.auth.uid;
+    }
+
+    function trackerOwnerCreate() {
+      return isSignedIn() && isActive()
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    match /activityEvents/{eventId} {
+      allow read: if trackerOwner()
+        || trackerReviewer();
+      allow create: if trackerOwnerCreate();
+      allow update: if trackerOwner()
+        && request.resource.data.userId == resource.data.userId;
+      allow delete: if trackerOwner()
+        || trackerReviewer();
+    }
+
+    match /ingestBatches/{batchId} {
+      allow read: if trackerReviewer()
+        || batchId.matches(request.auth.uid + '_.*');
+      allow create, update, delete: if false;
+    }
+
+    match /dailyBlocks/{blockId} {
+      allow read: if trackerOwner()
+        || trackerReviewer();
+      allow create, update, delete: if false;
+    }
+
+    match /processCatalog/{processId} {
+      allow read: if hasAnyRole([
+        'OPERATOR','SUPERVISOR','ADMIN','SUPERUSER'
+      ]);
+      allow create, update, delete: if trackerReviewer();
+    }
+
+    match /trackerSettings/{settingId} {
+      allow read: if hasAnyRole([
+        'OPERATOR','SUPERVISOR','ADMIN','SUPERUSER'
+      ]);
+      allow create, update, delete: if trackerReviewer();
+    }
+
+    match /trackedApps/{appId} {
+      allow read: if isSignedIn() && isActive();
+      allow create, update: if hasAnyRole(['ADMIN','SUPERUSER'])
+        && request.resource.data.keys().hasOnly(['name','domain','active','createdAt','createdBy'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 255
+        && request.resource.data.domain is string && request.resource.data.domain.size() <= 255
+        && request.resource.data.active is bool;
+      allow delete: if hasAnyRole(['ADMIN','SUPERUSER']);
+    }
+  }
+}

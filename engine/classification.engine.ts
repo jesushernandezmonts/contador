@@ -8,14 +8,22 @@ import {
   TRACKER_LIMITS,
 } from '../contracts/time-tracker.types.js';
 
+export interface LearnedRule {
+  pattern: string;
+  clientId: string;
+  processId?: string | null;
+}
+
 export interface EngineCatalogs {
   clientRules: ClientRule[];
   processCatalog: ProcessCatalogItem[];
+  learnedRules?: LearnedRule[];
 }
 
 export class ClassificationEngine {
   private rules: ClientRule[];
   private processes: ProcessCatalogItem[];
+  private learnedRules: LearnedRule[];
 
   constructor(catalogs: EngineCatalogs) {
     // Solo reglas activas, ordenadas por prioridad (mayor primero)
@@ -23,6 +31,14 @@ export class ClassificationEngine {
       .filter((r) => r.isActive)
       .sort((a, b) => b.priority - a.priority);
     this.processes = catalogs.processCatalog.filter((p) => p.isActive);
+    this.learnedRules = [...(catalogs.learnedRules ?? [])];
+  }
+
+  /** Stage 2 hook: memorizes a pattern from a manual reassignment. */
+  public registerLearnedRule(rule: LearnedRule): void {
+    const normalized = rule.pattern.trim().toLowerCase();
+    if (!normalized) return;
+    this.learnedRules.push({ ...rule, pattern: normalized });
   }
 
   public execute(events: ActivityEvent[]): DailyBlock[] {
@@ -127,6 +143,28 @@ export class ClassificationEngine {
         method: 'unclassified', 
         confidence: 0.0,
       };
+    }
+
+    // Etapa 2: Reglas memorizadas por reasignaciones manuales previas
+    const learnedText = `${ev.windowTitle} ${ev.filePath || ''} ${ev.browserUrl || ''}`.toLowerCase();
+    const learnedMatch = this.learnedRules.find((lr) =>
+      learnedText.includes(lr.pattern.toLowerCase()),
+    );
+    if (learnedMatch) {
+      const learnedClient = this.rules.find((r) => r.clientId === learnedMatch.clientId) ?? null;
+      const learnedProcess =
+        (learnedMatch.processId
+          ? this.processes.find((p) => p.id === learnedMatch.processId) ?? null
+          : null) ?? this.detectProcess(ev, learnedClient);
+      if (learnedClient) {
+        return {
+          event: ev,
+          client: learnedClient,
+          process: learnedProcess,
+          method: 'manual',
+          confidence: 0.85,
+        };
+      }
     }
 
     // Sin clasificar

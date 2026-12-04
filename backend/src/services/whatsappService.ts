@@ -118,7 +118,6 @@ export async function processWhatsAppMessage(
       return reply;
     });
   }
-
   return db.runTransaction(async (tx: Transaction) => {
     const [seen, stateSnap] = await Promise.all([tx.get(messageRef), tx.get(stateRef)]);
     if (seen.exists) return String(seen.get('reply') ?? 'Mensaje ya procesado.');
@@ -204,4 +203,3 @@ export async function processWhatsAppMessage(
     return reply;
   });
 }
-

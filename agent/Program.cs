@@ -19,7 +19,7 @@ internal static class Program
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) { Console.Error.WriteLine("Este agente requiere Windows o macOS."); return 2; }
         try
         {
-            var config = AgentConfig.Load();
+            var config = await AgentConfig.LoadWithRemoteAsync();
             var key = DatabaseKey.LoadOrCreate(config.DatabasePath + ".key");
             await using var store = new OutboxStore(config.DatabasePath, key);
             CryptographicOperations.ZeroMemory(key);
@@ -61,6 +61,34 @@ internal sealed record AgentConfig(string UserId, string SyncUrl, string? Fireba
         if (config.SamplingIntervalSeconds is < 1 or > 60) throw new InvalidDataException("SamplingIntervalSeconds debe estar entre 1 y 60.");
         if (!Uri.TryCreate(config.SyncUrl, UriKind.Absolute, out _)) throw new InvalidDataException("SyncUrl debe ser una URL absoluta.");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(config.DatabasePath))!);
+        return config;
+    }
+
+    public static async Task<AgentConfig> LoadWithRemoteAsync()
+    {
+        var config = Load();
+        if (string.IsNullOrWhiteSpace(config.FirebaseAuthToken)) return config;
+        try
+        {
+            var baseUri = config.SyncUrl.Replace("/ingestActivityEvents", "/getAgentConfig", StringComparison.OrdinalIgnoreCase);
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var req = new HttpRequestMessage(HttpMethod.Post, baseUri)
+            {
+                Content = new StringContent("{\"data\":{}}", Encoding.UTF8, "application/json")
+            };
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", config.FirebaseAuthToken);
+            using var res = await http.SendAsync(req);
+            if (!res.IsSuccessStatusCode) return config;
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            if (doc.RootElement.TryGetProperty("result", out var result) &&
+                result.TryGetProperty("idleThresholdMinutes", out var minsProp) &&
+                minsProp.TryGetInt32(out var mins))
+            {
+                var secs = Math.Clamp(mins * 60, TrackerLimits.MinIdleThresholdSeconds, TrackerLimits.MaxIdleThresholdSeconds);
+                return config with { IdleThresholdSeconds = secs };
+            }
+        }
+        catch { /* Offline fallback to local config.json */ }
         return config;
     }
 }
@@ -292,7 +320,8 @@ internal sealed class ActivityCapture : IActivityCapture
             if(_paused||_remotePaused||_showingPopup)return;
             if(!_idle && idleSeconds>=_config.IdleThresholdSeconds)
             {
-                FinalizeCurrentLocked(now); _idle=true; _idleStarted=now.AddSeconds(-idleSeconds);
+                var activeCutoff = now.AddSeconds(-idleSeconds);
+                FinalizeCurrentLocked(activeCutoff); _idle=true; _idleStarted=activeCutoff;
                 _ram.Add(NewEvent(ActivityEventType.IdleStarted,now,null,"",null,0,true,idleSeconds)); flush=true;
             }
             else if(_idle && idleSeconds<2)
@@ -390,10 +419,10 @@ internal sealed class ActivityCapture : IActivityCapture
             _handler=handler;_proc=WndProc;var wc=new WindowClass{Proc=_proc,ClassName=_className,Instance=GetModuleHandle(null)};RegisterClass(ref wc);
             _hwnd=CreateWindowEx(0,_className,"",0,0,0,0,0,new IntPtr(-3),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
             if(_hwnd==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
-            if(!WtsRegisterSessionNotification(_hwnd,0))throw new Win32Exception(Marshal.GetLastWin32Error());
+            if(!WTSRegisterSessionNotification(_hwnd,0))throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         private IntPtr WndProc(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp){if(msg==WmSessionChange)_handler(wp.ToInt32());return DefWindowProc(hwnd,msg,wp,lp);}
-        public void Dispose(){WtsUnRegisterSessionNotification(_hwnd);DestroyWindow(_hwnd);GC.KeepAlive(_proc);}
+        public void Dispose(){WTSUnRegisterSessionNotification(_hwnd);DestroyWindow(_hwnd);GC.KeepAlive(_proc);}
     }
     [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr SetWinEventHook(uint min,uint max,IntPtr module,WinEventDelegate callback,uint process,uint thread,uint flags);
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
@@ -415,6 +444,6 @@ internal sealed class ActivityCapture : IActivityCapture
     [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern IntPtr CreateWindowEx(uint ex,string cls,string title,uint style,int x,int y,int width,int height,IntPtr parent,IntPtr menu,IntPtr instance,IntPtr param);
     [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
-    [DllImport("wtsapi32.dll",SetLastError=true)] private static extern bool WtsRegisterSessionNotification(IntPtr hwnd,uint flags);
-    [DllImport("wtsapi32.dll")] private static extern bool WtsUnRegisterSessionNotification(IntPtr hwnd);
+    [DllImport("wtsapi32.dll",SetLastError=true)] private static extern bool WTSRegisterSessionNotification(IntPtr hwnd,uint flags);
+    [DllImport("wtsapi32.dll")] private static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
 }

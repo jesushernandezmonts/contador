@@ -140,9 +140,9 @@ export function ClientesPanel({ service }: ClientesPanelProps) {
     <section aria-label="Clientes: Rutas y Aliases">
       <div className="panel-header">
         <div>
-          <h2>Clientes — folderPaths y aliases</h2>
+          <h2>Clientes — Carpetas y palabras clave</h2>
           <p className="panel-subtitle">
-            Configura las rutas de carpetas y alias de ventanas para la autoclasificación.
+            Indica en qué carpetas guardas los archivos de cada cliente y cómo aparecen en tus programas para asignarlos en automático.
           </p>
         </div>
         <button
@@ -215,36 +215,63 @@ export function ClientesPanel({ service }: ClientesPanelProps) {
               onChange={(e) => setBusqueda(e.target.value)}
             />
           </div>
-          {filtrados.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`list-item ${c.id === selectedId ? 'active' : ''}`}
-              onClick={() => setSelectedId(c.id)}
-            >
-              <div style={{ fontWeight: 600 }}>{c.nombre}</div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                RFC: {c.rfc} · {c.folderPaths.length} rutas · {c.aliases.length} aliases
-              </div>
-            </button>
-          ))}
+          {filtrados.map((c) => {
+            const initials = c.nombre
+              .split(/\s+/)
+              .slice(0, 2)
+              .map((w) => w[0]?.toUpperCase() ?? '')
+              .join('');
+            return (
+              <button
+                key={c.id}
+                type="button"
+                className={`list-item client-list-item ${c.id === selectedId ? 'active' : ''}`}
+                onClick={() => setSelectedId(c.id)}
+              >
+                <span className="client-avatar" aria-hidden="true">
+                  {initials || 'CL'}
+                </span>
+                <span className="client-list-info">
+                  <strong>{c.nombre}</strong>
+                  <small>
+                    RFC: {c.rfc} · {c.folderPaths.length} rutas · {c.aliases.length} aliases
+                  </small>
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="card">
           {!seleccionado ? (
-            <p>Selecciona un cliente para editar sus rutas y aliases.</p>
+            <p className="summary-empty">Selecciona un cliente para editar sus rutas y aliases.</p>
           ) : (
             <div>
-              <h3 style={{ marginTop: 0 }}>{seleccionado.nombre}</h3>
-              <p className="panel-subtitle" style={{ marginBottom: '1rem' }}>
-                RFC: <strong>{seleccionado.rfc}</strong>
-              </p>
+              <div className="client-detail-head">
+                <span className="client-avatar client-avatar-lg" aria-hidden="true">
+                  {seleccionado.nombre
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() ?? '')
+                    .join('') || 'CL'}
+                </span>
+                <div>
+                  <h3 style={{ margin: 0 }}>{seleccionado.nombre}</h3>
+                  <p className="panel-subtitle" style={{ marginTop: '0.2rem' }}>
+                    RFC: <code>{seleccionado.rfc}</code> · {seleccionado.folderPaths.length} carpetas ·{' '}
+                    {seleccionado.aliases.length} aliases
+                  </p>
+                </div>
+              </div>
 
               <div className="form-group">
                 <label htmlFor="input-folder-path">
                   <FolderPlus size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                  folderPaths (carpetas monitoreadas)
+                  Carpetas del cliente (folderPaths)
                 </label>
+                <span className="field-help">
+                  Si trabajas dentro de estas carpetas, el sistema asociará tu tiempo a este cliente.
+                </span>
                 <div className="inline-add">
                   <input
                     id="input-folder-path"
@@ -286,6 +313,9 @@ export function ClientesPanel({ service }: ClientesPanelProps) {
                   <Tag size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />
                   aliases (palabras clave en ventanas / archivos)
                 </label>
+                <span className="field-help">
+                  Nombres abreviados o textos que suelen aparecer en el título de Excel, PDF o sistema contable.
+                </span>
                 <div className="inline-add">
                   <input
                     id="input-alias"

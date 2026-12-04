@@ -16,7 +16,8 @@
   "include": [
     "src/**/*.ts",
     "scripts/**/*.ts",
-    "../contracts/time-tracker.types.ts"
+    "../contracts/time-tracker.types.ts",
+    "../engine/classification.engine.ts"
   ],
   "exclude": [
     "node_modules",

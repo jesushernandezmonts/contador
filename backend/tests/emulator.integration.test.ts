@@ -213,6 +213,15 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
 
     const storedBlocks = await db.collection('dailyBlocks').get();
     expect(storedBlocks.size).toBe(2);
+    const totalDuration = storedBlocks.docs.reduce(
+      (sum, doc) => sum + (doc.data() as DailyBlock).totalSeconds,
+      0,
+    );
+    expect(totalDuration).toBe(300);
+    const nominasBlock = storedBlocks.docs
+      .map((doc) => doc.data() as DailyBlock)
+      .find((b) => b.processId === PROCESS_IDS.NOMINAS);
+    expect(nominasBlock?.totalSeconds).toBe(180);
     const blocks = storedBlocks.docs.map((document) => document.data() as DailyBlock);
     expect(blocks.reduce((sum, block) => sum + block.totalSeconds, 0)).toBe(300);
     const pathClassifiedBlock = blocks.find((block) => block.classificationMethod === 'folder_path');
@@ -407,13 +416,13 @@ describe('Firebase Emulators integration — Time Tracker Backend', () => {
 
     expect(configRes.ok).toBe(true);
     expect(configRes.result?.idleThresholdMinutes).toBe(7);
-    expect(configRes.result?.processCatalog.map((p) => p.name)).toEqual([
-      'Nóminas',
-      'Constancias Sit. Fis / 32-D',
-      'Contabilidad',
-      'Determinación Imptos.',
-      'Defensa fiscal',
-    ]);
+    expect(configRes.result?.processCatalog).toHaveLength(14);
+    expect(configRes.result?.processCatalog.map((p) => p.name)).toContain(
+      'CONSTANCIA DE SITUACION FISCAL Y 32-D (IMSS-SAT-INFO)',
+    );
+    expect(configRes.result?.processCatalog.map((p) => p.name)).toContain(
+      'ATENCION A CLIENTE - REUNION',
+    );
     expect(configRes.result?.clients).toHaveLength(1);
     expect(configRes.result?.clients[0].folderPaths).toEqual(['Z:\\Clientes\\Mock']);
   });

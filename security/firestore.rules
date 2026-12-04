@@ -13,8 +13,15 @@ service cloud.firestore {
         : null;
     }
 
-    function isAdminOrSupervisor() {
-      return getUserRole() == 'ADMIN' || getUserRole() == 'SUPERVISOR';
+    function hasRole(role) {
+      return getUserRole() == role;
+    }
+
+    function isSupervisorOrAdmin() {
+      return hasRole('SUPERVISOR')
+        || hasRole('ADMIN')
+        || hasRole('supervisor')
+        || hasRole('admin');
     }
 
     function isOwnerCreate() {
@@ -29,62 +36,77 @@ service cloud.firestore {
         && request.resource.data.userId == resource.data.userId;
     }
 
-    // Perfil de usuario: el usuario no puede cambiar su propio role ni idleThresholdSeconds
-    match /users/{userId} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isAdminOrSupervisor());
+    // Perfil por uid: sin login denegado; el usuario solo lee/crea/edita su propio perfil sin escalar rol ni tocar trackerSettings
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isSupervisorOrAdmin());
       allow create: if isSignedIn()
-        && request.auth.uid == userId
+        && request.auth.uid == uid
+        && request.resource.data.role == 'OPERATOR'
         && !('idleThresholdSeconds' in request.resource.data);
-      allow update: if isAdminOrSupervisor()
+      allow update: if hasRole('ADMIN')
         || (
           isSignedIn()
-          && request.auth.uid == userId
+          && request.auth.uid == uid
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'idleThresholdSeconds'])
         );
-      allow delete: if isAdminOrSupervisor();
+      allow delete: if hasRole('ADMIN');
     }
 
-    // Catálogo de procesos y clientes: solo lectura para OPERATOR, escritura solo ADMIN/SUPERVISOR
-    match /processCatalog/{docId} {
+    // Configuración del tracker (incluye idleThresholdSeconds): lectura autenticada, escritura solo SUPERVISOR o ADMIN
+    match /trackerSettings/{docId} {
       allow read: if isSignedIn();
-      allow create, update, delete: if isAdminOrSupervisor();
+      allow create, update, delete: if isSupervisorOrAdmin();
     }
 
+    // Catálogo de clientes y procesos: lectura autenticada, escritura solo SUPERVISOR o ADMIN
     match /clients/{docId} {
       allow read: if isSignedIn();
-      allow create, update, delete: if isAdminOrSupervisor();
+      allow create, update, delete: if isSupervisorOrAdmin();
     }
 
-    // Actividades crudas del agente
+    match /processCatalog/{docId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isSupervisorOrAdmin();
+    }
+
+    // Actividades crudas del agente: aislamiento estricto por userId (SUPERVISOR/ADMIN puede leer)
     match /activities/{docId} {
       allow read: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+        && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
       allow create: if isOwnerCreate();
       allow update: if isOwnerUpdate();
       allow delete: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+        && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
     }
 
-    // Sugerencias de tiempo
+    // Sugerencias de conciliación diaria: aislamiento por userId
     match /timeSuggestions/{docId} {
       allow read: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+        && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
       allow create: if isOwnerCreate();
       allow update: if isOwnerUpdate();
       allow delete: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
+        && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
     }
 
-    // Bloques confirmados / flujo LEA_MEMORY: solo el dueño o ADMIN/SUPERVISOR pueden leer/editar
+    // Bloques consolidados de conciliación diaria: lectura solo del dueño o SUPERVISOR/ADMIN;
+    // escrituras únicamente vía Cloud Functions (Admin SDK).
+    match /dailyBlocks/{docId} {
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Entradas confirmadas / flujo LEA_MEMORY:
+    // Nadie escribe ni modifica directamente desde cliente (solo backend/Admin SDK bypass).
+    // Lectura: dueño del registro o SUPERVISOR/ADMIN.
     match /timeEntries/{docId} {
       allow read: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || isAdminOrSupervisor());
-      allow create: if isOwnerCreate();
-      allow update: if isOwnerUpdate() || isAdminOrSupervisor();
-      allow delete: if isAdminOrSupervisor();
+        && (resource.data.userId == request.auth.uid || isSupervisorOrAdmin());
+      allow create, update, delete: if false;
     }
 
-    // Todo lo demás bloqueado por defecto
+    // Bloqueo por defecto (fail-closed)
     match /{document=**} {
       allow read, write: if false;
     }

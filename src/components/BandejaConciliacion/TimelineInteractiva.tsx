@@ -82,12 +82,18 @@ export function TimelineInteractiva({
     <div className="timeline-panel" aria-label="Línea de tiempo interactiva del día">
       <div className="timeline-ring-box">
         <svg width="68" height="68" viewBox="0 0 68 68" className="progress-ring" aria-hidden="true">
+          <defs>
+            <linearGradient id="timeline-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#65a30d" />
+              <stop offset="100%" stopColor="#78b848" />
+            </linearGradient>
+          </defs>
           <circle
             cx="34"
             cy="34"
             r={radius}
             fill="none"
-            stroke="var(--surface-muted)"
+            stroke="var(--surface-hover)"
             strokeWidth="7"
           />
           <circle
@@ -95,7 +101,7 @@ export function TimelineInteractiva({
             cy="34"
             r={radius}
             fill="none"
-            stroke="var(--success)"
+            stroke="url(#timeline-ring-grad)"
             strokeWidth="7"
             strokeLinecap="round"
             strokeDasharray={circumference}
@@ -119,6 +125,20 @@ export function TimelineInteractiva({
           <div className="timeline-ring-sub">
             {formatDuracion(confirmadosMin)} de {formatDuracion(totalMin)} confirmados
           </div>
+          <div className="timeline-legend" aria-hidden="true">
+            <span className="timeline-legend-item">
+              <span className="timeline-legend-dot" style={{ background: 'var(--success)' }} />
+              Confirmado
+            </span>
+            <span className="timeline-legend-item">
+              <span className="timeline-legend-dot" style={{ background: 'var(--primary)' }} />
+              Pendiente
+            </span>
+            <span className="timeline-legend-item">
+              <span className="timeline-legend-dot" style={{ background: 'var(--warning)' }} />
+              Sin clasificar
+            </span>
+          </div>
         </div>
       </div>
 
@@ -139,6 +159,17 @@ export function TimelineInteractiva({
         </div>
 
         <div className="timeline-track">
+          {hourMarks.map((h) => {
+            const leftPct = ((h * 60 - startMin) / totalSpan) * 100;
+            return (
+              <span
+                key={`grid-${h}`}
+                className="timeline-gridline"
+                style={{ left: `${leftPct}%` }}
+                aria-hidden="true"
+              />
+            );
+          })}
           {activos.map((b) => {
             const bStart = hhmmToMinutes(b.horaInicio);
             const leftPct = Math.max(0, ((bStart - startMin) / totalSpan) * 100);
@@ -147,7 +178,9 @@ export function TimelineInteractiva({
             const color =
               b.estado === 'sin_clasificar'
                 ? '#d97706'
-                : proceso?.color ?? '#2563eb';
+                : b.estado === 'confirmado'
+                  ? '#78b848'
+                  : proceso?.color ?? '#3b82f6';
             const isSelected = activeBloqueId === b.id;
 
             return (

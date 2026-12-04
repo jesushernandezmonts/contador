@@ -8,7 +8,7 @@ import {
 } from './components';
 import Login from './components/Login/Login';
 import type { IConciliacionService } from './models';
-import { emulatorConciliacionService } from './services/emulatorConciliacionService';
+import { emulatorConciliacionService, isFirebaseEmulatorMode } from './services/emulatorConciliacionService';
 import { logout } from './services/authService';
 import { isSoundEnabled, playSound, setSoundEnabled } from './utils/soundEffects';
 import { useAuthRole } from './utils/useAuthRole';
@@ -46,7 +46,9 @@ function AppShell({ service, userEmail, role, onLogout }: AppShellProps) {
       <header className="topbar">
         <div className="topbar-brand">
           <h1>Contador · Time Tracker</h1>
-          <span className="badge-mock">Firebase Emulators</span>
+          <span className="badge-mock">
+            {isFirebaseEmulatorMode ? 'Firebase Emulators' : 'Firebase'}
+          </span>
           {userEmail && (
             <span className="badge-mock" aria-live="polite">
               {userEmail} · rol: {role ?? 'sin rol'}

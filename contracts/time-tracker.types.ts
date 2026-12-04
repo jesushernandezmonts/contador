@@ -136,6 +136,14 @@ export interface BlockEvidenceItem {
   durationSeconds: number;
 }
 
+export interface MeetingActivityDetails {
+  kind: 'meeting';
+  modality: 'remote' | 'in_person';
+  medium: string | null;
+  contact: string | null;
+  description: string;
+}
+
 /**
  * Consolidated activity block keyed by [userId + dateKey + clientId + processId]
  * displayed in the Daily Reconciliation Inbox before final confirmation.
@@ -174,6 +182,7 @@ export interface DailyBlock {
   confirmedByUserId: string | null;
   /** ISO-8601 UTC timestamp. */
   updatedAtUtc: string;
+  activityDetails?: MeetingActivityDetails;
 }
 
 /**

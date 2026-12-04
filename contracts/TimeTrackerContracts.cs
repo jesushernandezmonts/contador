@@ -304,6 +304,14 @@ public sealed record BlockEvidenceItem(
     [property: JsonPropertyName("durationSeconds")] int DurationSeconds
 );
 
+public sealed record MeetingActivityDetails(
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("modality")] string Modality,
+    [property: JsonPropertyName("medium")] string? Medium,
+    [property: JsonPropertyName("contact")] string? Contact,
+    [property: JsonPropertyName("description")] string Description
+);
+
 /// <summary>
 /// Consolidated activity block keyed by [userId + dateKey + clientId + processId].
 /// </summary>
@@ -333,7 +341,8 @@ public sealed record DailyBlock(
     [property: JsonPropertyName("lastActivityAtUtc")] DateTimeOffset LastActivityAtUtc,
     [property: JsonPropertyName("confirmedAtUtc")] DateTimeOffset? ConfirmedAtUtc,
     [property: JsonPropertyName("confirmedByUserId")] string? ConfirmedByUserId,
-    [property: JsonPropertyName("updatedAtUtc")] DateTimeOffset UpdatedAtUtc
+    [property: JsonPropertyName("updatedAtUtc")] DateTimeOffset UpdatedAtUtc,
+    [property: JsonPropertyName("activityDetails")] MeetingActivityDetails? ActivityDetails = null
 );
 
 /// <summary>

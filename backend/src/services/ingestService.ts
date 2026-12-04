@@ -16,6 +16,12 @@ import { DomainError } from '../errors/DomainError';
 
 const MAX_BATCH_EVENTS = 250;
 
+interface ControlInterval {
+  mode: string;
+  startedAtUtc: string;
+  endedAtUtc: string | null;
+}
+
 function sanitizeDocKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
@@ -35,6 +41,27 @@ function buildDeterministicBatchId(uid: string, payload: EventBatchIngestRequest
     .slice(0, 32);
 }
 
+function durationOutsideControlIntervals(event: ActivityEvent, intervals: ControlInterval[]): number {
+  const end = Date.parse(event.capturedAtUtc);
+  const start = end - event.durationSeconds * 1000;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || event.durationSeconds <= 0) return 0;
+  const ranges = intervals
+    .filter((item) => item.mode === 'paused' || item.mode === 'outside' || item.mode === 'meeting')
+    .map((item) => [Math.max(start, Date.parse(item.startedAtUtc)), Math.min(end, item.endedAtUtc ? Date.parse(item.endedAtUtc) : Date.now())] as const)
+    .filter(([rangeStart, rangeEnd]) => Number.isFinite(rangeStart) && rangeEnd > rangeStart)
+    .sort((a, b) => a[0] - b[0]);
+
+  let coveredMs = 0;
+  let cursorStart = -1;
+  let cursorEnd = -1;
+  for (const [rangeStart, rangeEnd] of ranges) {
+    if (cursorStart < 0) { cursorStart = rangeStart; cursorEnd = rangeEnd; continue; }
+    if (rangeStart <= cursorEnd) cursorEnd = Math.max(cursorEnd, rangeEnd);
+    else { coveredMs += cursorEnd - cursorStart; cursorStart = rangeStart; cursorEnd = rangeEnd; }
+  }
+  if (cursorStart >= 0) coveredMs += cursorEnd - cursorStart;
+  return Math.max(0, event.durationSeconds - Math.min(event.durationSeconds, Math.ceil(coveredMs / 1000)));
+}
 function isCountableActiveSample(event: ActivityEvent): boolean {
   return (
     event.eventType === 'activity_sample' &&
@@ -188,7 +215,13 @@ export async function ingestActivityBatch(
   const batchId = buildDeterministicBatchId(authenticatedUid, payload);
   const batchRef = db.collection('ingestBatches').doc(`${authenticatedUid}_${batchId}`);
   const nowIso = new Date().toISOString();
-  const catalogs = await loadEngineCatalogs(db);
+  const [catalogs, intervalsSnapshot] = await Promise.all([
+    loadEngineCatalogs(db),
+    db.collection('activityControlIntervals').where('userId', '==', authenticatedUid).get(),
+  ]);
+  const controlIntervals = intervalsSnapshot.docs.map(
+    (document) => document.data() as ControlInterval,
+  );
   const engine = new ClassificationEngine(catalogs);
 
   return db.runTransaction(async (tx: Transaction) => {
@@ -236,7 +269,13 @@ export async function ingestActivityBatch(
       }
     }
 
-    const countableEvents = newEvents.filter(isCountableActiveSample);
+    const countableEvents = newEvents
+      .filter(isCountableActiveSample)
+      .map((event) => {
+        const durationSeconds = durationOutsideControlIntervals(event, controlIntervals);
+        return durationSeconds === event.durationSeconds ? event : { ...event, durationSeconds };
+      })
+      .filter((event) => event.durationSeconds > 0);
     const classifiedBlocks =
       countableEvents.length > 0 ? engine.execute(countableEvents) : [];
 

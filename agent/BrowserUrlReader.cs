@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace ProTime.LocalAgent;
+
+internal sealed record WindowMetadata(string? BrowserUrl, string? FilePath);
 
 internal sealed class BrowserUrlReader : IDisposable
 {
@@ -10,32 +13,40 @@ internal sealed class BrowserUrlReader : IDisposable
 
     public BrowserUrlReader(string path) => _path = path;
 
-    public string? ReadUrl(IntPtr hwnd, string processName)
+    public WindowMetadata Read(IntPtr hwnd, string processName)
     {
-        if (!(processName.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase) ||
-              processName.Equals("msedge.exe", StringComparison.OrdinalIgnoreCase) ||
-              processName.Equals("iexplore.exe", StringComparison.OrdinalIgnoreCase))) return null;
+        var supported = IsBrowser(processName) || IsExcel(processName) || IsExplorer(processName);
+        if (!supported) return new WindowMetadata(null, null);
+
         lock (_gate)
         {
             try
             {
                 EnsureStarted();
-                _process!.StandardInput.WriteLine(hwnd.ToInt64().ToString("X"));
+                _process!.StandardInput.WriteLine($"{hwnd.ToInt64():X}|{processName}");
                 _process.StandardInput.Flush();
                 var line = _process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
-                var result = Uri.TryCreate(line, UriKind.Absolute, out var uri) && (uri.Scheme == "http" || uri.Scheme == "https") ? uri.ToString() : null;
                 _process.StandardInput.Close();
                 _process.WaitForExit(1000);
+                var fields = line?.Split('|', 2) ?? [];
+                var result = fields.Length == 2
+                    ? new WindowMetadata(Decode(fields[0]), Decode(fields[1]))
+                    : new WindowMetadata(null, null);
                 DisposeProcess();
                 return result;
             }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception or FormatException)
             {
                 DisposeProcess();
-                return null;
+                return new WindowMetadata(null, null);
             }
         }
     }
+
+    private static string? Decode(string value) => value.Length == 0 ? null : Encoding.UTF8.GetString(Convert.FromBase64String(value));
+    private static bool IsBrowser(string process) => process.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase) || process.Equals("msedge.exe", StringComparison.OrdinalIgnoreCase) || process.Equals("iexplore.exe", StringComparison.OrdinalIgnoreCase);
+    private static bool IsExcel(string process) => process.Equals("excel.exe", StringComparison.OrdinalIgnoreCase);
+    private static bool IsExplorer(string process) => process.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase);
 
     private void EnsureStarted()
     {
@@ -43,7 +54,7 @@ internal sealed class BrowserUrlReader : IDisposable
         DisposeProcess();
         if (!File.Exists(_path)) throw new FileNotFoundException("Falta ProTime.UrlReader.exe", _path);
         _process = Process.Start(new ProcessStartInfo(_path) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true })
-            ?? throw new InvalidOperationException("No se pudo iniciar el auxiliar de UI Automation.");
+            ?? throw new InvalidOperationException("No se pudo iniciar el auxiliar UI Automation.");
     }
 
     private void DisposeProcess()

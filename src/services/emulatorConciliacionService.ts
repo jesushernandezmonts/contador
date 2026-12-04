@@ -25,12 +25,17 @@ import type {
   EventoRetorno,
   IConciliacionService,
   IdleConfig,
+  MeetingSession,
   OrigenBloque,
   Proceso,
   ReasignarBloqueInput,
   ResolverRetornoInput,
+  StartMeetingInput,
 } from '../models';
 import { auth, db, functions } from './firebase';
+
+export const isFirebaseEmulatorMode =
+  import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
 
 function formatHHmm(isoUtc: string): string {
   const date = new Date(isoUtc);
@@ -69,6 +74,7 @@ function mapDailyBlockToBloque(block: DailyBlock): BloqueTiempo {
     rutaDetectada: firstEvidence?.filePath ?? firstEvidence?.browserUrl ?? undefined,
     notas: block.notes ?? undefined,
     motivoUltimoAjuste: block.adjustmentReason ?? undefined,
+    activityDetails: block.activityDetails,
   };
 }
 
@@ -362,6 +368,33 @@ class EmulatorConciliacionService implements IConciliacionService {
       });
     }
     return null;
+  }
+
+  async getActiveMeeting(): Promise<MeetingSession | null> {
+    const fn = httpsCallable<Record<string, never>, MeetingSession | null>(
+      functions,
+      'getActiveClientMeeting',
+    );
+    const result = await fn({});
+    return result.data;
+  }
+
+  async startMeeting(input: StartMeetingInput): Promise<MeetingSession> {
+    const fn = httpsCallable<StartMeetingInput, MeetingSession>(
+      functions,
+      'startClientMeeting',
+    );
+    const result = await fn(input);
+    return result.data;
+  }
+
+  async finishMeeting(sessionId: string): Promise<BloqueTiempo> {
+    const fn = httpsCallable<{ sessionId: string }, DailyBlock>(
+      functions,
+      'finishClientMeeting',
+    );
+    const result = await fn({ sessionId });
+    return mapDailyBlockToBloque(result.data);
   }
 }
 
